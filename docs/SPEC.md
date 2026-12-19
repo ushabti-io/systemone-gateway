@@ -403,8 +403,9 @@ names); the page also lists the decision repos the gateway knows (the router GGU
 ### 3.8 Downloads
 
 A download job fetches chosen files of one Hub repo; what may be fetched is checked against the repo's file list
-from `model_info`. Files are fetched from the `main` branch, so huggingface_hub writes `refs/main` and the
-config's `hf://org/name` references find them; the plan also reports the commit `main` pointed to. There are two ways, and the gateway
+from `model_info`. The whole job uses the commit `main` pointed to when it was planned: cache checks look in that
+snapshot (not through a local `refs/main` that may name an older one), every file is fetched at it, and once all
+are in, `refs/main` is pointed at it so the config's `hf://org/name` references find the download. There are two ways, and the gateway
 re-implements neither:
 
 - `via: router`, for one GGUF quant and an upstream with `kind: llama-router` that a model uses. The gateway calls
@@ -416,6 +417,10 @@ re-implements neither:
   partial files and lists it as `incomplete`; posting it again resumes), and `DELETE /models` cancels it. The
   router starts first if it has a `launch` block. Unless the router's `LLAMA_CACHE` says otherwise, the file lands
   in the Hugging Face cache (seen with llama-server 1.2.0), so files already there are not counted as to fetch.
+  When the router's `launch.env` sets `LLAMA_CACHE`, nothing is counted as cached and free space is read on that
+  folder's volume (a router started by hand is assumed to use the HF cache). A job keeps talking to the router
+  upstream it started on, so after a config reload puts another server under the same key, its cancel never
+  reaches that other server.
 - `via: hf`, for anything else. `huggingface_hub.hf_hub_download` puts each file in the Hugging Face cache, run by
   `python -m systemone_gateway.fetch` in its own process group so the event loop never waits on it. Its command
   line is fixed in the code plus the checked repo, revision and file names, with no shell; `HF_TOKEN` reaches it
@@ -424,7 +429,7 @@ re-implements neither:
   file), then SIGKILL after 10 s. Files already in the cache are skipped, so resume fetches only the rest;
   huggingface_hub 1.x does not continue a partial file, so a file stopped halfway starts over.
 
-One job runs at a time; later ones queue. Before a job is made, free space on the Hugging Face cache's volume must be at least the bytes
+One job runs at a time; later ones queue. Before a job is made, free space on the target volume (the Hugging Face cache's, or the router's `LLAMA_CACHE`) must be at least the bytes
 still to fetch plus 2 GiB plus 5%, or it is refused with 507. The check runs again when a queued or resumed job
 starts, since an earlier job may have used the space. A router job keeps its slot through failed progress polls
 for 30 s; after that it asks the router to pause the download (partial files kept) and is marked failed, so

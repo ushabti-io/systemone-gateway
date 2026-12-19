@@ -66,7 +66,8 @@ class Job:
     sizes: dict[str, int] = field(default_factory=dict, repr=False)
     _proc: asyncio.subprocess.Process | None = field(default=None, repr=False)
     _task: asyncio.Task | None = field(default=None, repr=False)
-    _stop: str | None = field(default=None, repr=False)       # "cancel" or "pause" while being stopped
+    _stop: str | None = field(default=None, repr=False)
+    _up: object | None = field(default=None, repr=False)      # the router upstream the job was started on       # "cancel" or "pause" while being stopped
 
     def public(self) -> dict:
         return {"id": self.id, "via": self.via, "repo": self.repo, "files": self.files, "revision": self.revision,
@@ -145,9 +146,10 @@ class Downloads:
         if unknown:
             raise DownloadError(422, f"not files of {repo}: {', '.join(unknown[:5])}")
         files = list(dict.fromkeys(files))
-        # Fetch by branch, not by commit: huggingface_hub then writes refs/main, which `hf://org/name` references in
-        # the config resolve through (config.local_path). The commit is reported so the plan says what main was.
-        revision = "main"
+        # One commit for the whole job: the cache checks and every file fetched use the commit `main` pointed to
+        # when the job was planned. fetch.py then points refs/main at it, which `hf://org/name` references in the
+        # config resolve through (config.local_path).
+        revision = m.get("sha") or "main"
         size = sum(sizes[f] for f in files)
         plan = {"repo": m["id"], "files": files, "via": via, "revision": revision, "sha": m.get("sha"), "size": size,
                 "upstream": None, "model": None, "sizes": {f: sizes[f] for f in files}}
@@ -155,16 +157,31 @@ class Downloads:
             plan.update(self._router_target(data.get("upstream"), m["id"], files))
         # llama-server's router also downloads into the Hugging Face cache unless its LLAMA_CACHE says otherwise
         # (seen with llama-server 1.2.0), so the same cache check and volume apply to both ways.
-        from .inventory import hf_root
-        target = hf_root()
-        # Cache checks use the commit the Hub reported, not the local refs/main, which may name an older snapshot.
-        sha = m.get("sha") or revision
-        have = await asyncio.to_thread(lambda: [f for f in files if _cached(m["id"], sha, f)])
+        target = self._target(plan)
+        # Cache checks use the planned commit, not the local refs/main, which may name an older snapshot. A router
+        # with its own LLAMA_CACHE keeps files elsewhere: nothing there is counted as cached.
+        have = [] if target is None else await asyncio.to_thread(
+            lambda: [f for f in files if _cached(m["id"], revision, f)])
         todo = size - sum(sizes[f] for f in have)
+        target = target or self._router_cache(plan["upstream"])
         plan["cached"] = have
-        free = free_bytes(target)
+        free = await asyncio.to_thread(free_bytes, target)
         plan.update(todo=todo, free=free, needs=needed(todo), enough=free >= needed(todo))
         return plan
+
+    def _router_cache(self, key: str | None) -> Path | None:
+        """LLAMA_CACHE from a router upstream's launch env, when it sets one (the router then writes there)."""
+        u = self.app.state.upstreams.get(key) if key else None
+        launch = getattr(getattr(u, "cfg", None), "launch", None)
+        env = getattr(launch, "env", None) or {}
+        return Path(os.path.expanduser(env["LLAMA_CACHE"])) if env.get("LLAMA_CACHE") else None
+
+    def _target(self, plan: dict) -> Path | None:
+        """The HF cache, where both ways write, or None for a router with its own LLAMA_CACHE."""
+        from .inventory import hf_root
+        if plan.get("via") == "router" and self._router_cache(plan.get("upstream")) is not None:
+            return None
+        return hf_root()
 
     def _router_target(self, key, repo: str, files: list[str]) -> dict:
         routers = routers_of(self.app)
@@ -199,6 +216,8 @@ class Downloads:
 
     def _run(self, job: Job) -> None:
         job.state, job._stop, job.detail, job.finished = "queued", None, None, None
+        if job._up is not None and getattr(job._up, "retired", False):
+            job._up = None                           # resume after a reload: the paused files are on the old one
         job._task = asyncio.create_task(self._job(job))
 
     async def _job(self, job: Job) -> None:
@@ -222,10 +241,11 @@ class Downloads:
 
     async def _space_ok(self, job: Job) -> None:
         """Refuse to start when the files still missing no longer fit, as checked when the job was made."""
-        from .inventory import hf_root
-        missing = await asyncio.to_thread(lambda: [f for f in job.files if not _cached(job.repo, job.sha or job.revision, f)])
+        target = self._target({"via": job.via, "upstream": job.upstream})
+        missing = job.files if target is None else await asyncio.to_thread(
+            lambda: [f for f in job.files if not _cached(job.repo, job.revision, f)])
         left = sum(job.sizes.get(f, 0) for f in missing)
-        free = await asyncio.to_thread(free_bytes, hf_root())
+        free = await asyncio.to_thread(free_bytes, target or self._router_cache(job.upstream))
         if free < needed(left):
             raise DownloadError(507, f"not enough free disk space: {left} bytes to fetch plus a margin needs "
                                      f"{needed(left)}, {free} free")
@@ -298,7 +318,7 @@ class Downloads:
     async def _hf(self, job: Job) -> None:
         from .inventory import hf_root
         sizes = job.sizes
-        todo = await asyncio.to_thread(lambda: [f for f in job.files if not _cached(job.repo, job.sha or job.revision, f)])
+        todo = await asyncio.to_thread(lambda: [f for f in job.files if not _cached(job.repo, job.revision, f)])
         base = job.todo - sum(sizes.get(f, 0) for f in todo)  # bytes fetched by an earlier run of this job
         job.done = max(0, base)
         job.files_done = [f for f in job.files if f not in todo]
@@ -345,9 +365,14 @@ class Downloads:
     # ---- router: llama-server's own download API ------------------------------------------------------------
 
     def _upstream(self, job: Job):
+        """The upstream object the job started on. A config reload may put a new server under the same key; the
+        job keeps talking to its own, so a cancel never reaches a different router."""
+        if job._up is not None:
+            return job._up
         u = self.app.state.upstreams.get(job.upstream)
         if u is None:
             raise DownloadError(409, f"upstream {job.upstream!r} is no longer configured")
+        job._up = u
         return u
 
     async def _router_call(self, job: Job, method: str, path: str, **kw) -> dict:
@@ -356,6 +381,9 @@ class Downloads:
             r = await u.client.request(method, f"{u.base_url}{path}", timeout=30, **kw)
         except httpx.HTTPError as e:
             raise DownloadError(503, f"router {job.upstream} not reachable: {type(e).__name__}") from e
+        except RuntimeError as e:                    # its client was closed: a reload retired this upstream
+            raise DownloadError(409, f"router {job.upstream} was changed by a config reload; start the download "
+                                     "again") from e
         try:
             body = r.json()
         except ValueError:

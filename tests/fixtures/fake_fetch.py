@@ -43,6 +43,9 @@ def main(argv):
             print(json.dumps({"error": "stopped", "status": 130}), flush=True)
             return 130
         print(json.dumps({"file": f, "done": True}), flush=True)
+    if commit == revision:                    # a commit: point refs/main at it, as fetch.point_main does
+        (root / "refs").mkdir(exist_ok=True)
+        (root / "refs" / "main").write_text(commit)
     return 0
 
 

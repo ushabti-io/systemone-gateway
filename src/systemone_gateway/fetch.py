@@ -7,16 +7,30 @@ SIGINT, huggingface_hub removes its partial file, and the process exits. Files f
 the cache is skipped, so starting the job again goes on where it stopped (at file granularity: huggingface_hub
 1.x does not resume a partial file).
 
+REVISION is the commit the gateway planned with; once every file is in, refs/main is pointed at it.
 The token is `HF_TOKEN` from the environment this process inherits; it is never passed on the command line.
 Writes one JSON object per line to stdout: {"file", "done": true} after each file, {"error", "status"} on failure.
 """
 import json
 import os
+import re
 import sys
+from pathlib import Path
 
 
 def emit(**kw) -> None:
     print(json.dumps(kw), flush=True)
+
+
+def point_main(repo: str, commit: str) -> None:
+    """Point refs/main at the commit just fetched, as a download by branch would: the job fetched every file at
+    one commit (so none mixes snapshots), and `hf://org/name` references in the config resolve through refs/main."""
+    from huggingface_hub import constants
+    refs = Path(constants.HF_HUB_CACHE) / ("models--" + repo.replace("/", "--")) / "refs"
+    refs.mkdir(parents=True, exist_ok=True)
+    tmp = refs / ".main.systemone-gateway"
+    tmp.write_text(commit)
+    os.replace(tmp, refs / "main")
 
 
 def main(argv: list[str]) -> int:
@@ -30,6 +44,8 @@ def main(argv: list[str]) -> int:
         for f in files:
             hf_hub_download(repo, f, revision=revision, token=token, library_name="systemone-gateway")
             emit(file=f, done=True)
+        if re.fullmatch(r"[0-9a-f]{40}", revision):
+            point_main(repo, revision)
     except KeyboardInterrupt:
         emit(error="stopped", status=130)
         return 130

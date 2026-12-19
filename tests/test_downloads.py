@@ -100,7 +100,7 @@ async def test_plan_without_confirm_starts_nothing(setup):
         assert r.status_code == 200 and r.json()["started"] is False
         plan = r.json()["plan"]
         assert plan["size"] == 200 and plan["todo"] == 200 and plan["enough"]
-        assert plan["revision"] == "main" and plan["sha"] == SHA    # by branch, so refs/main gets written
+        assert plan["revision"] == SHA and plan["sha"] == SHA       # one commit for the whole job
         assert plan["needs"] == 200 + downloads.MARGIN_BYTES + 10 and plan["cached"] == []
         assert (await c.get("/admin/api/downloads")).json() == {"downloads": []}
 
@@ -425,6 +425,46 @@ async def test_router_stop_while_starting_starts_nothing(setup, router, monkeypa
     assert job.model not in ids                                     # POST /models was never sent
 
 
+async def test_router_with_its_own_llama_cache(setup, monkeypatch, tmp_path):
+    seen = []
+    monkeypatch.setattr(downloads, "free_bytes", lambda p: seen.append(p) or 100 * 1024 ** 3)
+    root = setup / "hub" / f"models--{GGUF.replace('/', '--')}"
+    (root / "snapshots" / SHA).mkdir(parents=True)
+    (root / "snapshots" / SHA / "Kev-4B-Q8_0.gguf").write_bytes(b"x")
+    cfg = Config.model_validate({"upstreams": {"llama": {
+        "base_url": "http://127.0.0.1:1", "kind": "llama-router",
+        "launch": {"command": ["llama-server"], "env": {"LLAMA_CACHE": str(tmp_path / "llama")}}}},
+        "models": {"g": {"backend": "systemone_http", "upstream": "llama"}}})
+    app = create_app(cfg)
+    async with Client(app) as c:
+        plan = (await post(c, "/admin/api/downloads", {"repo": GGUF, "files": ["Kev-4B-Q8_0.gguf"],
+                                                       "via": "router"})).json()["plan"]
+    assert plan["cached"] == [] and plan["todo"] == 100          # the HF cache copy is not where the router looks
+    assert seen == [tmp_path / "llama"]                          # free space of the router's own cache volume
+
+
+async def test_router_job_keeps_its_upstream_across_a_reload(setup, router):
+    app = app_for(router)
+    async with Client(app) as c:
+        r = await post(c, "/admin/api/downloads", {"repo": GGUF, "files": ["Kev-4B-Q4_K_M.gguf"], "via": "router",
+                                                   "confirm": True})
+        job = app.state.downloads.get(r.json()["download"]["id"])
+        job.model = f"{GGUF}:Q4_K_M-slow-reload"
+        await wait_state(app, job.id, ("running",))
+        await asyncio.sleep(0.2)
+        original = app.state.upstreams["llama"]
+
+        class Other:                                              # what a reload put under the same key
+            cfg, base_url = original.cfg, "http://127.0.0.1:9"
+            client = None
+        app.state.upstreams["llama"] = Other()
+        r = await c.act(f"/admin/api/downloads/{job.id}/cancel")
+        assert r.json()["state"] == "cancelled" and job._up is original
+    async with httpx.AsyncClient() as raw:
+        ids = [m["id"] for m in (await raw.get(f"{router}/models")).json()["data"]]
+    assert job.model not in ids                                   # the cancel reached the router that had it
+
+
 async def test_posts_need_csrf(setup):
     app = app_for()
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://127.0.0.1:8700") as c:
@@ -466,7 +506,7 @@ async def test_hf_model_page_offers_download_and_router_buttons(setup, router, m
     assert 'value="model-00001.safetensors\n' in mlx and "\nconfig.json" in mlx and "via llama" not in mlx
 
 
-def test_fetch_main_reports_each_file_and_maps_errors(monkeypatch, capsys):
+def test_fetch_main_reports_each_file_and_maps_errors(monkeypatch, capsys, tmp_path):
     calls = []
 
     def fake_download(repo, f, **kw):
@@ -478,7 +518,9 @@ def test_fetch_main_reports_each_file_and_maps_errors(monkeypatch, capsys):
         return f"/cache/{f}"
 
     import huggingface_hub
+    from huggingface_hub import constants
     monkeypatch.setattr(huggingface_hub, "hf_hub_download", fake_download)
+    monkeypatch.setattr(constants, "HF_HUB_CACHE", str(tmp_path))
     monkeypatch.setenv("HF_TOKEN", "hf_secret_token")
     assert fetch.main(["org/x", SHA, "a.bin", "gated.bin", "never.bin"]) == 1
     out = capsys.readouterr().out
@@ -487,3 +529,6 @@ def test_fetch_main_reports_each_file_and_maps_errors(monkeypatch, capsys):
     assert [f for _, f, _ in calls] == ["a.bin", "gated.bin"] and calls[0][2]["revision"] == SHA
     assert calls[0][2]["token"] == "hf_secret_token"                  # from the environment, not argv
     assert fetch.main(["org/x"]) == 2
+    assert not (tmp_path / "models--org--x" / "refs" / "main").exists()   # a failed job leaves refs/main alone
+    assert fetch.main(["org/x", SHA, "a.bin"]) == 0
+    assert (tmp_path / "models--org--x" / "refs" / "main").read_text() == SHA   # hf://org/x resolves to it
