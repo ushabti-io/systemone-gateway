@@ -21,7 +21,9 @@ MAX_CARD = 200_000                   # bytes of README read; longer cards are cu
 # by default (the iogpu.wired_limit_mb sysctl changes it); 0.75 is the upper end, so the estimate is optimistic.
 GPU_SHARE = 0.75
 OVERHEAD = 1.15                      # KV cache and runtime buffers on top of the weights, as a rough factor
-DECISION_SEARCH = "systemone"
+# The Hub tag decision model repos carry (ggml-org/Kev-4B-GGUF, jaredpalmer/kev-4b and Cloudflare/clef all have it;
+# only Clef also has `systemone`), checked 2026-12-19. `search` matches repo names only, so this is a tag filter.
+DECISION_TAG = "decision-model"
 
 
 class HubError(Exception):
@@ -65,9 +67,9 @@ def search(q: str = "", fmt: str = "", decision: bool = False, limit: int = 30) 
     """Model repos by text, optionally only one weights format; `decision` searches for System One models."""
     if fmt and fmt not in FORMATS:
         raise HubError(422, f"format must be one of {', '.join(FORMATS)}")
-    query = " ".join(x for x in (DECISION_SEARCH if decision else "", q.strip()) if x) or None
+    tags = [t for t in (fmt, DECISION_TAG if decision else "") if t]
     try:
-        found = api().list_models(search=query, filter=[fmt] if fmt else None, sort="downloads",
+        found = api().list_models(search=q.strip() or None, filter=tags or None, sort="downloads",
                                   limit=max(1, min(limit, 100)))
         return [_brief(m) for m in found]
     except Exception as e:                       # noqa: BLE001 (mapped or re-raised in _errors)
@@ -125,6 +127,18 @@ def weight_sets(files: list[dict]) -> list[dict]:
     return sorted(sets.values(), key=lambda s: (s["format"], s["size"]))
 
 
+def check_repo(repo: str) -> None:
+    """Refuse anything that is not `org/name` as the Hub client accepts it (no `--`, no leading or trailing
+    punctuation, at most 96 characters), so a bad name is a 422 here and never an error from inside the client."""
+    from huggingface_hub.utils import HFValidationError, validate_repo_id
+    if not isinstance(repo, str) or not re.fullmatch(r"[\w.-]+/[\w.-]+", repo):
+        raise HubError(422, "repo must look like org/name")
+    try:
+        validate_repo_id(repo)
+    except HFValidationError as e:
+        raise HubError(422, f"repo must look like org/name: {e}") from e
+
+
 def readme(repo: str) -> str:
     from huggingface_hub import hf_hub_url
     from huggingface_hub.utils import build_hf_headers
@@ -155,8 +169,7 @@ def render_card(text: str) -> str:
 
 def model(repo: str, card: bool = True) -> dict:
     """One repo: license, gated, files with sizes, weight sets with a fit estimate, and the rendered card."""
-    if not re.fullmatch(r"[\w.-]+/[\w.-]+", repo) or ".." in repo:
-        raise HubError(422, "repo must look like org/name")
+    check_repo(repo)
     try:
         info = api().model_info(repo, files_metadata=True)
     except Exception as e:                       # noqa: BLE001

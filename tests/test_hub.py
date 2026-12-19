@@ -78,7 +78,10 @@ def test_search_passes_format_and_decision_terms(fake):
     assert [r["id"] for r in rows] == ["ggml-org/Kev-4B-GGUF", "x/y"]
     assert rows[0]["formats"] == ["gguf"] and rows[0]["license"] == "mit" and rows[1]["gated"] is True
     _, kw = FakeApi.calls[0]
-    assert kw["search"] == "systemone kev" and kw["filter"] == ["gguf"] and kw["limit"] == 5
+    assert kw["search"] == "kev" and kw["filter"] == ["gguf", "decision-model"] and kw["limit"] == 5
+    hub.search("", "", decision=True)
+    _, kw = FakeApi.calls[-1]
+    assert kw["search"] is None and kw["filter"] == ["decision-model"]
     with pytest.raises(hub.HubError) as e:
         hub.search("", "onnx")
     assert e.value.status == 422
@@ -139,7 +142,7 @@ def test_token_comes_only_from_the_environment(monkeypatch):
 
 
 def test_repo_names_are_checked(fake):
-    for bad in ("../etc", "a/b/c", "nohash", "a/b?c"):
+    for bad in ("../etc", "a/b/c", "nohash", "a/b?c", "org/foo--bar", "org/-x", "org/x.", "o/" + "x" * 100):
         with pytest.raises(hub.HubError) as e:
             hub.model(bad)
         assert e.value.status == 422
@@ -159,6 +162,7 @@ async def test_admin_api_and_pages(fake, monkeypatch):
         r = await c.get("/admin/api/hf/models/ggml-org/Kev-4B-GGUF")
         assert r.status_code == 200 and r.json()["id"] == "ggml-org/Kev-4B-GGUF"
         assert (await c.get("/admin/api/hf/search?format=onnx")).status_code == 422
+        assert (await c.get("/admin/api/hf/models/org/foo--bar")).status_code == 422     # the Hub client's rule
         page = (await c.get("/ui/hf")).text
         assert "ggml-org/Kev-9B-GGUF" in page and "HF_TOKEN</code> is set" in page   # known repos from presets
         part = (await c.get("/ui/partials/hf/search?q=kev")).text
