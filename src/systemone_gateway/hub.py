@@ -140,21 +140,28 @@ def check_repo(repo: str) -> None:
 
 
 def readme(repo: str) -> str:
+    """The repo's README.md, at most MAX_CARD bytes: the body is streamed and reading stops at the limit, so a huge
+    card costs neither the bandwidth nor the memory of the whole file."""
     from huggingface_hub import hf_hub_url
     from huggingface_hub.utils import build_hf_headers
     url = hf_hub_url(repo, "README.md")
     try:
-        r = httpx.get(url, headers=build_hf_headers(token=token(), library_name="systemone-gateway"),
-                      follow_redirects=True, timeout=20)
+        with httpx.stream("GET", url, headers=build_hf_headers(token=token(), library_name="systemone-gateway"),
+                          follow_redirects=True, timeout=20) as r:
+            if r.status_code == 404:
+                return ""
+            if r.status_code in (401, 403):
+                raise HubError(403, f"{repo}'s card needs access: accept its terms and set HF_TOKEN")
+            if r.status_code != 200:
+                raise HubError(502, f"the Hub answered {r.status_code} for the model card")
+            body = bytearray()
+            for chunk in r.iter_bytes():
+                body += chunk
+                if len(body) >= MAX_CARD:
+                    break
     except httpx.HTTPError as e:
         raise HubError(502, f"the Hub could not be reached: {type(e).__name__}") from e
-    if r.status_code == 404:
-        return ""
-    if r.status_code in (401, 403):
-        raise HubError(403, f"{repo}'s card needs access: accept its terms and set HF_TOKEN")
-    if r.status_code != 200:
-        raise HubError(502, f"the Hub answered {r.status_code} for the model card")
-    return r.text[:MAX_CARD]
+    return bytes(body[:MAX_CARD]).decode("utf-8", errors="ignore")   # a cut multi-byte character is dropped
 
 
 def render_card(text: str) -> str:
