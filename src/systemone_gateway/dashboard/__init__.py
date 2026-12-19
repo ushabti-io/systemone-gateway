@@ -57,6 +57,10 @@ def mount(app: FastAPI, cfg: Config, guard) -> None:
                 extra = {"info": gateway_info(cfg, guard), "models": cfg.models}
                 if template == "logs.html":
                     extra.update(_logs_context(request))
+                if template == "hf.html":
+                    from .. import hub
+                    extra.update(known=hub.known_repos(app.state.cfg), hf_token=bool(hub.token()),
+                                 formats=hub.FORMATS)
             return render(request, template, title, **extra)
         handler.__name__ = "ui_" + (path.rsplit("/", 1)[-1] or "overview")
         app.add_api_route(path, handler, methods=["GET"], response_class=HTMLResponse, include_in_schema=False)
@@ -140,6 +144,30 @@ def mount(app: FastAPI, cfg: Config, guard) -> None:
             "ok": ok, "verb": "Delete", "target": str(data.get("repo", "")), "text": text})
         resp.headers["HX-Trigger"] = "inventory-changed"
         return resp
+
+    @app.get("/ui/partials/hf/search", response_class=HTMLResponse, include_in_schema=False)
+    async def ui_hf_search(request: Request, q: str = "", format: str = "", decision: str = ""):
+        """Hub search results for the Hugging Face page."""
+        if not guard.authenticated(request):
+            return HTMLResponse("Sign in again to search the Hub.", 401)
+        from .. import hub
+        try:
+            rows, error = await asyncio.to_thread(hub.search, q, format, decision == "on"), None
+        except hub.HubError as e:
+            rows, error = [], e.detail
+        return templates.TemplateResponse(request, "hf_results.html", {"rows": rows, "error": error})
+
+    @app.get("/ui/partials/hf/model", response_class=HTMLResponse, include_in_schema=False)
+    async def ui_hf_model(request: Request, repo: str = ""):
+        """One repo's card, files and fit estimate. The card HTML comes from hub.render_card (raw HTML escaped)."""
+        if not guard.authenticated(request):
+            return HTMLResponse("Sign in again to see the model.", 401)
+        from .. import hub
+        try:
+            m, error = await asyncio.to_thread(hub.model, repo), None
+        except hub.HubError as e:
+            m, error = None, e.detail
+        return templates.TemplateResponse(request, "hf_model.html", {"m": m, "error": error, "repo": repo})
 
     @app.post("/ui/actions/reload", response_class=HTMLResponse, include_in_schema=False)
     async def ui_reload(request: Request):

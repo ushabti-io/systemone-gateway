@@ -6,6 +6,10 @@
   `POST /admin/api/check` (all models) or `/admin/api/check/{name}`. It shares `check.py`'s canned request and
   classification and sends it through the gateway's own `/v1/systemone`, one model at a time; a second check
   while one runs gets 409. Bench from the dashboard is not included.
+- Hugging Face browser (#19): the Hugging Face page searches the Hub (format filter, decision models only) and
+  shows a repo's license, files, weight sets with a memory fit estimate, and its model card rendered with raw HTML
+  off. `GET /admin/api/hf/search` and `/admin/api/hf/models/{org}/{name}`. Only `HF_TOKEN` from the environment is
+  used, and only by the gateway (SPEC 3.7). Adds the `markdown-it-py` dependency.
 - Local model inventory (#18): an On disk page and `GET /admin/api/inventory` list the repos in the Hugging Face
   cache and `~/.lmstudio/models` with format, size, revisions, unfinished downloads and the configured models that
   use each, and flag configured models whose weights are missing with the `hf download` command. Delete (after a

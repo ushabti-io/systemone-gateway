@@ -259,6 +259,25 @@ def install(app: FastAPI, cfg: Config, api_key: str | None) -> None:
         status, body = await delete_weights(await _json_or_form(request))
         return JSONResponse(body, status)
 
+    @api.get("/hf/search")
+    async def hf_search(q: str = "", format: str = "", decision: bool = False, limit: int = Query(30, ge=1, le=100)):
+        """Search the Hugging Face Hub (SPEC 3.7). The Hub is called from the gateway; HF_TOKEN never leaves it."""
+        from . import hub
+        try:
+            return {"results": await asyncio.to_thread(hub.search, q, format, decision, limit),
+                    "token": bool(hub.token())}
+        except hub.HubError as e:
+            return JSONResponse({"detail": e.detail}, e.status)
+
+    @api.get("/hf/models/{repo:path}")
+    async def hf_model(repo: str, card: bool = True):
+        """One Hub repo: license, files and sizes, weight sets with a memory fit estimate, sanitized card HTML."""
+        from . import hub
+        try:
+            return await asyncio.to_thread(hub.model, repo, card)
+        except hub.HubError as e:
+            return JSONResponse({"detail": e.detail}, e.status)
+
     @api.get("/requests")
     async def requests(model: str | None = None, limit: int = Query(100, ge=1, le=500)):
         """Recent /v1/systemone requests (newest first, in memory) and a per-model latency and error summary."""
