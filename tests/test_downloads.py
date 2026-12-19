@@ -244,8 +244,12 @@ async def test_router_pause_resume_cancel(setup, router):
         model = r.json()["download"]["model"]
         # make the fake router's download never finish, so pause, resume and cancel act on a running one
         app.state.downloads.get(job_id).model = model.replace("Q4_K_M", "Q4_K_M-slow")
-        await wait_state(app, job_id, ("running",))
-        await asyncio.sleep(0.2)
+        job = await wait_state(app, job_id, ("running",))
+        for _ in range(100):                                       # byte counts come from /models/sse only
+            if job.done:
+                break
+            await asyncio.sleep(0.02)
+        assert 0 < job.done < 400 and job.todo == 400
         r = await c.act(f"/admin/api/downloads/{job_id}/pause")
         assert r.status_code == 200 and r.json()["state"] == "paused"
         r = await c.act(f"/admin/api/downloads/{job_id}/resume")
@@ -257,6 +261,17 @@ async def test_router_pause_resume_cancel(setup, router):
         async with httpx.AsyncClient() as raw:
             ids = [m["id"] for m in (await raw.get(f"{router}/models")).json()["data"]]
         assert app.state.downloads.get(job_id).model not in ids    # DELETE /models dropped it
+
+
+async def test_router_plan_counts_files_already_in_the_hf_cache(setup, router):
+    snap = setup / "hub" / f"models--{GGUF.replace('/', '--')}" / "snapshots" / SHA
+    snap.mkdir(parents=True)
+    (snap / "Kev-4B-Q8_0.gguf").write_bytes(b"x" * 100)
+    app = app_for(router)
+    async with Client(app) as c:
+        plan = (await post(c, "/admin/api/downloads", {"repo": GGUF, "files": ["Kev-4B-Q8_0.gguf"],
+                                                       "via": "router"})).json()["plan"]
+    assert plan["cached"] == ["Kev-4B-Q8_0.gguf"] and plan["todo"] == 0 and plan["model"] == f"{GGUF}:Q8_0"
 
 
 async def test_router_failures(setup, router):

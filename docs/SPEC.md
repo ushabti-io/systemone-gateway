@@ -407,10 +407,12 @@ re-implements neither:
 - `via: router`, for one GGUF quant and an upstream with `kind: llama-router` that a model uses. The gateway calls
   llama-server's own API (llama.cpp `tools/server/README.md`, router section): `POST /models` with
   `{"model": "org/name:TAG"}` starts it (the tag comes from the file name, such as `Q4_K_M`), `GET /models`
-  (`status.value` `downloading` with per-file `progress`) is read once a second, `POST /models/unload` pauses it
-  (the router keeps the partial files and lists it as `incomplete`; posting it again resumes), and `DELETE /models`
-  cancels it. The router starts first if it has a `launch` block. The file lands in the router's own cache
-  (`LLAMA_CACHE`), where the router finds it.
+  (`status.value` `downloading`) is read once a second for the state, byte progress comes from the
+  `download_progress` events on `GET /models/sse` (llama-server 1.2.0 sends no numbers in `GET /models`; a
+  `status.progress` there is read too when present), `POST /models/unload` pauses it (the router keeps the
+  partial files and lists it as `incomplete`; posting it again resumes), and `DELETE /models` cancels it. The
+  router starts first if it has a `launch` block. Unless the router's `LLAMA_CACHE` says otherwise, the file lands
+  in the Hugging Face cache (seen with llama-server 1.2.0), so files already there are not counted as to fetch.
 - `via: hf`, for anything else. `huggingface_hub.hf_hub_download` puts each file in the Hugging Face cache, run by
   `python -m systemone_gateway.fetch` in its own process group so the event loop never waits on it. Its command
   line is fixed in the code plus the checked repo, revision and file names, with no shell; `HF_TOKEN` reaches it
@@ -419,8 +421,7 @@ re-implements neither:
   file), then SIGKILL after 10 s. Files already in the cache are skipped, so resume fetches only the rest;
   huggingface_hub 1.x does not continue a partial file, so a file stopped halfway starts over.
 
-One job runs at a time; later ones queue. Before a job is made, free space on the target volume (the Hugging Face
-cache; for the router, the home folder's volume, since the router's cache is its own) must be at least the bytes
+One job runs at a time; later ones queue. Before a job is made, free space on the Hugging Face cache's volume must be at least the bytes
 still to fetch plus 2 GiB plus 5%, or it is refused with 507. Jobs are kept in memory: they survive a page reload
 but not a gateway restart. On shutdown the gateway stops running fetch processes with their process group.
 

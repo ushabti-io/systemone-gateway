@@ -19,7 +19,8 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 UNLOADED: list[str] = []
 LOADED: list[str] = []
 # llama-server router downloads: model -> {"polls": GET /models seen, "state": downloading|incomplete|done}.
-# POST /models starts one; it is "downloading" for 3 lists of GET /models, then cached ("unloaded"). A model whose
+# POST /models starts one; it is "downloading" for 3 lists of GET /models, then cached ("unloaded"). As in
+# llama-server 1.2.0, GET /models gives no byte counts; GET /models/sse sends them as download_progress events. A model whose
 # name has "fail" is dropped after one list (a failed download); "slow" never finishes.
 DOWNLOADS: dict[str, dict] = {}
 
@@ -53,6 +54,22 @@ class H(BaseHTTPRequestHandler):
                 return self._send(401, {"detail": "API key required"})
             self._send(200, {"models": [{"id": "kev-latest", "loaded": True, "is_loading": False, "pinned": True},
                                         {"id": "cold", "loaded": False, "is_loading": False}]})
+        elif self.path == "/models/sse":                      # llama-server router events (1.2.0 shape)
+            self.send_response(200)
+            self.send_header("content-type", "text/event-stream")
+            self.end_headers()
+            try:
+                while True:
+                    for model, d in list(DOWNLOADS.items()):
+                        if d["state"] == "downloading":
+                            ev = {"model": model, "event": "download_progress", "data": {"progress": {
+                                f"https://huggingface.co/{model}.gguf": {"done": min(d["polls"], 3) * 100,
+                                                                         "total": 400}}}}
+                            self.wfile.write(f"data: {json.dumps(ev)}\n\n".encode())
+                    self.wfile.flush()
+                    time.sleep(0.05)
+            except (BrokenPipeError, ConnectionResetError):
+                return
         elif self.path == "/unloaded":
             self._send(200, {"unloaded": UNLOADED})
         elif self.path == "/loaded":
@@ -147,9 +164,7 @@ def _downloads() -> list[dict]:
             if d["polls"] > 3 and "slow" not in model:
                 d["state"] = "done"
         if d["state"] == "downloading":
-            done = min(d["polls"], 3) * 100
-            out.append({"id": model, "status": {"value": "downloading", "progress": {
-                f"https://huggingface.co/{model}.gguf": {"done": done, "total": 400}}}})
+            out.append({"id": model, "status": {"value": "downloading", "args": []}})   # no numbers: see /models/sse
         else:
             out.append({"id": model, "status": {"value": "unloaded" if d["state"] == "done" else "incomplete"}})
     return out

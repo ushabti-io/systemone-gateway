@@ -149,13 +149,13 @@ class Downloads:
                 "upstream": None, "model": None, "sizes": {f: sizes[f] for f in files}}
         if via == "router":
             plan.update(self._router_target(data.get("upstream"), m["id"], files))
-            target, todo = Path.home(), size     # the router's cache (LLAMA_CACHE) is its own; assume home's volume
-        else:
-            from .inventory import hf_root
-            target = hf_root()
-            have = await asyncio.to_thread(lambda: [f for f in files if _cached(m["id"], revision, f)])
-            todo = size - sum(sizes[f] for f in have)
-            plan["cached"] = have
+        # llama-server's router also downloads into the Hugging Face cache unless its LLAMA_CACHE says otherwise
+        # (seen with llama-server 1.2.0), so the same cache check and volume apply to both ways.
+        from .inventory import hf_root
+        target = hf_root()
+        have = await asyncio.to_thread(lambda: [f for f in files if _cached(m["id"], revision, f)])
+        todo = size - sum(sizes[f] for f in have)
+        plan["cached"] = have
         free = free_bytes(target)
         plan.update(todo=todo, free=free, needs=needed(todo), enough=free >= needed(todo))
         return plan
@@ -344,7 +344,36 @@ class Downloads:
             await u.ensure()                         # starts the router if it has a launch block
         except BackendUnavailable as e:
             raise DownloadError(503, f"router {job.upstream} unavailable: {e}") from e
-        await self._router_call(job, "POST", "/models", json={"model": job.model})
+        events = asyncio.create_task(self._router_events(job, u))
+        try:
+            await self._router_call(job, "POST", "/models", json={"model": job.model})
+            await self._router_watch(job)
+        finally:
+            events.cancel()
+            await asyncio.gather(events, return_exceptions=True)
+
+    async def _router_events(self, job: Job, u) -> None:
+        """Byte progress from the router's `GET /models/sse` (`download_progress` events). llama-server 1.2.0 sends
+        progress only there; its `GET /models` says `downloading` without numbers. Best effort: if the stream
+        fails, the job still finishes by the state that `GET /models` reports."""
+        try:
+            async with u.client.stream("GET", f"{u.base_url}/models/sse", timeout=httpx.Timeout(30, read=None)) as r:
+                if r.status_code != 200:
+                    return
+                async for line in r.aiter_lines():
+                    if not line.startswith("data:"):
+                        continue
+                    try:
+                        ev = json.loads(line[5:])
+                    except ValueError:
+                        continue
+                    if isinstance(ev, dict) and ev.get("event") == "download_progress" and \
+                            str(ev.get("model", "")).lower() == job.model.lower():
+                        _progress(job, ev.get("data"))
+        except (httpx.HTTPError, RuntimeError):
+            return
+
+    async def _router_watch(self, job: Job) -> None:
         seen, polls = False, 0
         while True:
             polls += 1
@@ -356,12 +385,8 @@ class Downloads:
             value = st.get("value")
             if value == "downloading":
                 seen = True
-                prog = st.get("progress") or {}
-                done = sum(int(p.get("done") or 0) for p in prog.values() if isinstance(p, dict))
-                total = sum(int(p.get("total") or 0) for p in prog.values() if isinstance(p, dict))
-                if total:
-                    job.todo = max(job.todo, total)
-                job.done = min(job.todo, done)
+                if st.get("progress"):                # older routers put it here (llama.cpp README); 1.2.0 does not
+                    _progress(job, st)
                 continue
             if job._stop == "cancel":
                 return self._end(job, "cancelled")
@@ -377,6 +402,21 @@ class Downloads:
                 continue                              # not listed yet
             job.done = job.todo
             return self._end(job, "done")
+
+
+def _progress(job: Job, data) -> None:
+    """Sum `{"<file url>": {"done", "total"}}`, given directly or under `progress`, into the job."""
+    if not isinstance(data, dict):
+        return
+    prog = data.get("progress") if isinstance(data.get("progress"), dict) else data
+    files = [p for p in prog.values() if isinstance(p, dict)]
+    if not files:
+        return
+    done = sum(int(p.get("done") or 0) for p in files)
+    total = sum(int(p.get("total") or 0) for p in files)
+    if total:
+        job.todo = max(job.todo, total)
+    job.done = min(job.todo, done)
 
 
 async def _lines(stream, out: list) -> None:
