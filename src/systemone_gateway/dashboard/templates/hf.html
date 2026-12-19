@@ -1,4 +1,19 @@
 {% extends "base.html" %}
 {% block content %}
-<p>Search, inspect and download models from Hugging Face. Not built yet; tracked in issue #19 and #20 (docs/ROADMAP.md).</p>
+<form class="filters" hx-get="/ui/partials/hf/search" hx-target="#hf-results" hx-disabled-elt="find button">
+  <label>Search <input type="search" name="q" placeholder="model name or text"></label>
+  <label>Format <select name="format"><option value="">any</option>{% for f in formats %}
+    <option>{{ f }}</option>{% endfor %}</select></label>
+  <label><input type="checkbox" name="decision"> Decision models only</label>
+  <button type="submit">Search</button>
+</form>
+{% if known %}
+<p class="small">Decision models this gateway knows:
+{% for r in known %}<a href="/ui/hf#hf-model" hx-get="/ui/partials/hf/model?repo={{ r | urlencode }}" hx-target="#hf-model">{{ r }}</a>{{ ", " if not loop.last }}{% endfor %}</p>
+{% endif %}
+<div id="hf-results" aria-live="polite"></div>
+<div id="hf-model" aria-live="polite"></div>
+<p class="note">Searches huggingface.co from the gateway. {% if hf_token %}<code>HF_TOKEN</code> is set, so gated and
+private repos you have access to work.{% else %}No <code>HF_TOKEN</code> is set: public repos only.{% endif %}
+Memory fit is an estimate: weights times {{ "1.15" }} against 75% of this machine's memory. Downloads come in issue #20.</p>
 {% endblock %}

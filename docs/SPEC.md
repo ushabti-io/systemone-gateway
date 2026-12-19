@@ -279,6 +279,9 @@ Every response from these routes carries `X-Frame-Options: DENY`, a CSP with `fr
 | `GET /admin/api/inventory` | Model weights on disk (3.6): per repo the root, format, size, revisions, whether the download looks unfinished, and the configured models that use it; plus configured models whose weights are missing, with the `hf download` command |
 | `POST /admin/api/inventory/delete` | `{"root": "hf" \| "lmstudio", "repo": "org/name", "confirm": true}` deletes one repo the scan found; without `confirm` it only answers what would be deleted. 404 not found by the scan; 403 not a real folder directly under its root |
 | `GET /ui/partials/inventory`, `POST /ui/actions/inventory/delete` | The On disk page's tables and Delete button (the browser asks for confirmation first) |
+| `GET /admin/api/hf/search` | Search the Hugging Face Hub (3.7): `q`, `format` (`gguf`, `mlx`, `safetensors`), `decision` (adds the term `systemone`), `limit` up to 100. 200 with `results` (id, formats, license, downloads, likes, gated) and `token` (whether `HF_TOKEN` is set, never its value); 422 unknown format; 502 the Hub could not be reached |
+| `GET /admin/api/hf/models/{org}/{name}` | One Hub repo: license, gated, private, files with sizes, weight sets (each GGUF quant with its split parts, or all `.safetensors`) with a memory fit estimate, and the model card as sanitized HTML (`card=false` skips it). 403 gated without access; 404 not found or private; 422 not `org/name` |
+| `GET /ui/partials/hf/search`, `GET /ui/partials/hf/model` | The Hugging Face page's results and model view |
 | `POST /ui/actions/reload` | The Config page's Reload button: the same, as an HTML result |
 | `GET /admin/api/requests` | The last 500 `/v1/systemone` requests, newest first (`model`, `limit` up to 500): time, model, status, latency at the gateway, request id, error; plus per model over the buffer: count, errors (status 400 or more), error rate, p50 and p95 latency (nearest rank, failed requests included). In memory only, cleared on restart. Request bodies are kept only with `server.keep_request_bodies: true` |
 | `GET /ui/partials/requests` | The Overview's request table and per-model latency, polled every 5 s |
@@ -374,6 +377,21 @@ repo through huggingface_hub's delete strategy (refused if it would touch anothe
 an LM Studio folder with a recursive delete, after checking it is a real directory directly under its root (no
 symlink, no `..`). Symlinked folders are not listed as deletable entries. Deleting weights an upstream has loaded
 does not unload them; unload the model first.
+
+### 3.7 Hugging Face browser
+
+The Hugging Face page (`/ui/hf`) searches the Hub with `huggingface_hub.HfApi` (`list_models`, `model_info`) from
+the gateway process, so no token reaches the browser. The only token used is `HF_TOKEN` from the gateway's
+environment; without it the client sends none (a login saved by `hf auth login` is not used), so public repos work
+and a gated repo answers with a message saying to accept its terms and set `HF_TOKEN`. The model card (`README.md`)
+is read over HTTPS without writing to the HF cache, its YAML front matter is dropped, and it is rendered with
+markdown-it in CommonMark mode with raw HTML off: HTML in a card is shown as text, and `javascript:`, `vbscript:`
+and `file:` links are not made into links. The dashboard's CSP keeps images and scripts from other hosts out.
+
+The memory fit is an estimate and is labelled as one: weights times 1.15 (KV cache and buffers, a rough factor)
+against 75% of physical memory, the upper end of what macOS lets the GPU wire by default. "Decision models only"
+adds the search term `systemone`; the page also lists the decision repos the gateway knows (the router GGUFs in
+`presets` and the repos the config refers to, 3.6). Downloads are #20.
 
 ## 4. Target models
 
