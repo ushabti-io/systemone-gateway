@@ -150,11 +150,19 @@ class Downloads:
         # when the job was planned. fetch.py then points refs/main at it, which `hf://org/name` references in the
         # config resolve through (config.local_path).
         revision = m.get("sha") or "main"
+        router = None
+        if via == "router":
+            router = self._router_target(data.get("upstream"), m["id"], files)
+            # The router is sent only `org/repo:TAG` and fetches every part of that quant, so the plan (and the disk
+            # check) counts all of them, not just the parts named in the request.
+            tag = router["model"].rsplit(":", 1)[1]
+            files = [f for f in sizes if f.lower().endswith(".gguf") and router_tag(f) == tag
+                     and not f.rsplit("/", 1)[-1].lower().startswith("mmproj")]
         size = sum(sizes[f] for f in files)
         plan = {"repo": m["id"], "files": files, "via": via, "revision": revision, "sha": m.get("sha"), "size": size,
                 "upstream": None, "model": None, "sizes": {f: sizes[f] for f in files}}
-        if via == "router":
-            plan.update(self._router_target(data.get("upstream"), m["id"], files))
+        if router:
+            plan.update(router)
         # llama-server's router also downloads into the Hugging Face cache unless its LLAMA_CACHE says otherwise
         # (seen with llama-server 1.2.0), so the same cache check and volume apply to both ways.
         target = self._target(plan)

@@ -27,7 +27,9 @@ def info(repo):
     files = {REPO: ["config.json", "model-00001.safetensors", "model-00002.safetensors", "fail.safetensors",
                     "hang.safetensors"],
              GGUF: ["Kev-4B-Q8_0.gguf", "Kev-4B-Q4_K_M.gguf", "README.md"],
-             "ggml-org/bad-GGUF": ["bad-Q8_0.gguf"]}.get(repo)
+             "ggml-org/bad-GGUF": ["bad-Q8_0.gguf"],
+             "org/Split-GGUF": ["Q8_0/Big-Q8_0-00001-of-00002.gguf", "Q8_0/Big-Q8_0-00002-of-00002.gguf",
+                                "Big-Q4_K_M.gguf", "mmproj-Q8_0.gguf"]}.get(repo)
     if files is None:
         from huggingface_hub import errors
         raise errors.RepositoryNotFoundError("nope", response=httpx.Response(
@@ -248,6 +250,17 @@ async def test_router_download_uses_the_router_api(setup, router):
         assert d["model"] == f"{GGUF}:Q8_0" and d["upstream"] == "llama"
         j = await wait_state(app, d["id"], ("done", "failed"))
         assert j.state == "done" and j.done == j.todo == 400       # sizes as the router reported them
+
+
+async def test_router_plan_counts_every_part_of_the_quant(setup, router):
+    app = app_for(router)
+    async with Client(app) as c:
+        r = await post(c, "/admin/api/downloads", {"repo": "org/Split-GGUF", "via": "router",
+                                                   "files": ["Q8_0/Big-Q8_0-00001-of-00002.gguf"]})
+    plan = r.json()["plan"]
+    # The router fetches the whole quant from `org/Split-GGUF:Q8_0`, so the disk check counts both parts.
+    assert plan["model"] == "org/Split-GGUF:Q8_0" and plan["size"] == 200
+    assert plan["files"] == ["Q8_0/Big-Q8_0-00001-of-00002.gguf", "Q8_0/Big-Q8_0-00002-of-00002.gguf"]
 
 
 async def test_router_pause_resume_cancel(setup, router):

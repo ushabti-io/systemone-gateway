@@ -24,7 +24,9 @@ OVERHEAD = 1.15                      # KV cache and runtime buffers on top of th
 # The Hub tag decision model repos carry (ggml-org/Kev-4B-GGUF, jaredpalmer/kev-4b and Cloudflare/clef all have it;
 # only Clef also has `systemone`), checked 2026-12-19. `search` matches repo names only, so this is a tag filter.
 DECISION_TAG = "decision-model"
-SUPPORT_EXT = (".json", ".txt", ".model", ".tiktoken", ".jinja")    # files that come with safetensors weights
+# Files that come with safetensors weights. `.py` covers runtimes that load code from the snapshot (the KnowLine
+# runtimes and `wrap` modules); downloading a file does not run it.
+SUPPORT_EXT = (".json", ".txt", ".model", ".tiktoken", ".jinja", ".py")
 
 
 class HubError(Exception):

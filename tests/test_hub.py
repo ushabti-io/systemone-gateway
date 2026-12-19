@@ -111,12 +111,14 @@ def test_safetensors_repos_are_one_set_and_unknown_memory(fake, monkeypatch):
                                                           NS(rfilename="model-00002-of-00002.safetensors", size=GB),
                                                           NS(rfilename="config.json", size=1000),
                                                           NS(rfilename="tokenizer.json", size=3000),
+                                                          NS(rfilename="knowline_server.py", size=500),
                                                           NS(rfilename="README.md", size=10),
                                                           NS(rfilename="logo.png", size=10)])})
     monkeypatch.setattr(hub, "memory_bytes", lambda: None)
     [s] = hub.model("o/m", card=False)["weights"]
-    assert s["format"] == "safetensors" and s["size"] == 2 * GB + 4000 and s["fit"]["fits"] is None
-    assert s["support"] == ["config.json", "tokenizer.json"]          # an MLX or transformers model needs them
+    assert s["format"] == "safetensors" and s["size"] == 2 * GB + 4500 and s["fit"]["fits"] is None
+    # an MLX or transformers model needs them; runtimes such as KnowLine load code from the snapshot
+    assert s["support"] == ["config.json", "tokenizer.json", "knowline_server.py"]
 
 
 @pytest.mark.parametrize("exc,status,words", [
