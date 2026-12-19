@@ -28,6 +28,7 @@ CANNED = {
         "urgent": {"type": "noul", "instructions": "Does this need a reply today?"},
     },
 }
+TIMEOUT = 1800                           # seconds per model, including a launch on first request
 EXPECTED = {"team": "billing"}           # a sanity hint only; a different choice is reported, not failed
 
 
@@ -56,8 +57,28 @@ def check_one(client: httpx.Client, name: str, expect: bool = True) -> dict:
     try:
         r = client.post("/v1/systemone", json={**CANNED, "model": name})
     except httpx.HTTPError as e:
-        return {"model": name, "result": "error", "seconds": round(time.perf_counter() - started, 2),
-                "detail": f"{type(e).__name__}: {e}"}
+        return failed(name, e, started)
+    return result(name, r, started, expect)
+
+
+async def check_one_async(client: httpx.AsyncClient, name: str, expect: bool = True) -> dict:
+    """check_one for async callers; the dashboard runs it against the gateway's own app (admin.py)."""
+    started = time.perf_counter()
+    try:
+        r = await client.post("/v1/systemone", json={**CANNED, "model": name})
+    except httpx.HTTPError as e:
+        return failed(name, e, started)
+    return result(name, r, started, expect)
+
+
+def failed(name: str, e: Exception, started: float) -> dict:
+    """The result when the gateway could not be reached at all."""
+    return {"model": name, "result": "error", "seconds": round(time.perf_counter() - started, 2),
+            "detail": f"{type(e).__name__}: {e}"}
+
+
+def result(name: str, r: httpx.Response, started: float, expect: bool = True) -> dict:
+    """One model's result from the gateway's answer to the canned request. `expect` false skips the team hint."""
     secs = round(time.perf_counter() - started, 2)
     body = None
     if r.status_code == 200:
@@ -78,6 +99,13 @@ def check_one(client: httpx.Client, name: str, expect: bool = True) -> dict:
     else:
         out["detail"] = detail[:300]
     return out
+
+
+RESULTS = ("ok", "missing", "down", "rejected", "error")
+
+
+def counts(results: list[dict]) -> dict:
+    return {k: sum(r["result"] == k for r in results) for k in RESULTS}
 
 
 def _fmt(x) -> str:
@@ -104,7 +132,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--url", default=os.environ.get("SYSTEMONE_GATEWAY_URL", "http://127.0.0.1:8700"))
     ap.add_argument("--model", action="append", help="check only this model (repeatable); default: all")
     ap.add_argument("--skip", action="append", default=[], help="do not check this model (repeatable)")
-    ap.add_argument("--timeout", type=float, default=1800, help="seconds per model, including launch (default 1800)")
+    ap.add_argument("--timeout", type=float, default=TIMEOUT, help="seconds per model, including launch (default 1800)")
     ap.add_argument("--json", action="store_true", help="print JSON lines instead of a table")
     a = ap.parse_args(argv)
 
@@ -135,8 +163,7 @@ def main(argv: list[str] | None = None) -> int:
                 print(f"  {name}: {res['result']} ({res['seconds']}s)", file=sys.stderr, flush=True)
     if not a.json:
         print(table(results))
-        counts = {k: sum(r["result"] == k for r in results) for k in ("ok", "missing", "down", "rejected", "error")}
-        print("\n" + ", ".join(f"{v} {k}" for k, v in counts.items() if v))
+        print("\n" + ", ".join(f"{v} {k}" for k, v in counts(results).items() if v))
     return 0 if results and all(r["result"] == "ok" for r in results) else 1
 
 

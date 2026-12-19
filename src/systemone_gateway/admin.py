@@ -171,6 +171,7 @@ def install(app: FastAPI, cfg: Config, api_key: str | None) -> None:
     if not enabled:
         return
     guard = Guard(cfg, api_key)
+    app.state.check_lock = asyncio.Lock()
     api = APIRouter(prefix="/admin/api")
 
     @api.get("/csrf")
@@ -233,6 +234,18 @@ def install(app: FastAPI, cfg: Config, api_key: str | None) -> None:
             return await reload(app)
         except ReloadError as e:
             return JSONResponse({"detail": e.detail}, e.status)
+
+    @api.post("/check")
+    async def check_all():
+        """The canned request of `systemone-gateway check`, to every model in turn. 409 while a check runs."""
+        status, body = await run_check(app, None, guard.api_key)
+        return JSONResponse(body, status)
+
+    @api.post("/check/{name:path}")         # model names may contain "/"
+    async def check_model(name: str):
+        """The same canned request to one model. 404 unknown model; 409 while a check runs."""
+        status, body = await run_check(app, [name], guard.api_key)
+        return JSONResponse(body, status)
 
     @api.get("/inventory")
     async def inventory_list():
@@ -468,3 +481,41 @@ async def control(app: FastAPI, what: str, target: str, action: str) -> tuple[in
     log.log(logging.INFO if status == 200 else logging.WARNING, "admin: %s %s %s: %s", action, what, target,
             body.get("how") or body.get("detail"))
     return status, body
+
+
+async def run_check(app: FastAPI, names: list[str] | None, api_key: str | None) -> tuple[int, dict]:
+    """Run `systemone-gateway check` in-process (issue #23): the canned request goes through the gateway's own
+    /v1/systemone route, so it is logged, counted in recent requests and answered exactly as for any client.
+
+    Models are checked one at a time, and only one check runs at once, so a launch-on-first-request upstream
+    loads one model at a time. Returns (HTTP status, {"results": [...], "counts": {...}}).
+    """
+    import httpx
+    from . import check
+    registry = app.state.registry
+    unknown = [n for n in names or [] if n not in registry]
+    if unknown:
+        return 404, {"detail": f"unknown model {unknown[0]!r}"}
+    lock: asyncio.Lock = app.state.check_lock
+    if lock.locked():
+        return 409, {"detail": "a check is already running; wait for it to finish"}
+    async with lock:
+        todo = list(names or registry)
+        headers = {"authorization": f"Bearer {api_key}"} if api_key else {}
+        headers["user-agent"] = "systemone-gateway dashboard check"
+        # No client timeout beyond the CLI's: the backend's own launch and request timeouts bound each request.
+        # raise_app_exceptions=False: a backend that raises gives its model a 500 row, as over a socket, instead of
+        # losing the whole run.
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app, raise_app_exceptions=False),
+                                     base_url="http://127.0.0.1",
+                                     headers=headers, timeout=check.TIMEOUT) as client:
+            results = []
+            for name in todo:
+                b = registry.get(name)              # a reload may have removed it since the list was taken
+                expect = getattr(b, "kind", None) != "mock"     # mock answers are arbitrary
+                results.append(await check.check_one_async(client, name, expect=expect))
+    for r in results:
+        log.log(logging.INFO if r["result"] == "ok" else logging.WARNING, "admin: check model %s: %s (%ss)",
+                r["model"], r["result"], r["seconds"])
+    app.state.status.invalidate()
+    return 200, {"results": results, "counts": check.counts(results)}

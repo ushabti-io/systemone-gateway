@@ -131,6 +131,20 @@ def mount(app: FastAPI, cfg: Config, guard) -> None:
         return templates.TemplateResponse(request, "download_rows.html", {
             "jobs": app.state.downloads.rows(), "actions": _download_actions})
 
+    @app.post("/ui/actions/check", response_class=HTMLResponse, include_in_schema=False)
+    @app.post("/ui/actions/check/{name:path}", response_class=HTMLResponse, include_in_schema=False)
+    async def ui_check(request: Request, name: str | None = None):
+        """Check buttons on the Models page (issue #23): the canned request of `systemone-gateway check`.
+        Registered before the generic action route, so a model name with "/" reaches it."""
+        from ..admin import run_check
+        status, body = await run_check(app, [name] if name is not None else None, guard.api_key)
+        if status != 200:
+            return templates.TemplateResponse(request, "action_result.html", {
+                "ok": False, "verb": "Check", "target": name or "all models", "text": body["detail"]})
+        resp = templates.TemplateResponse(request, "check_results.html", body)
+        resp.headers["HX-Trigger"] = "status-changed"
+        return resp
+
     @app.post("/ui/actions/{what}/{target}/{action}", response_class=HTMLResponse, include_in_schema=False)
     async def ui_action(request: Request, what: str, target: str, action: str):
         """Dashboard buttons. The guard has already checked Host, Origin, session and CSRF token (POST)."""
