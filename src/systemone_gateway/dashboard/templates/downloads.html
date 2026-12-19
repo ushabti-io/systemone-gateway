@@ -1,0 +1,12 @@
+{% extends "base.html" %}
+{% block content %}
+<div id="downloads" hx-get="/ui/partials/downloads" hx-trigger="load, every 2s, downloads-changed from:body">
+  <p class="note">Loading downloads...</p>
+</div>
+<div id="action-result" aria-live="polite"></div>
+<p class="note">Start a download from the <a href="/ui/hf">Hugging Face</a> page. GGUFs can go through a llama-server
+router upstream, which downloads them itself; everything else goes into the Hugging Face cache through
+huggingface_hub. One download runs at a time; the others wait. The list is kept in memory, so it is empty again
+after a gateway restart. Cancel keeps the files already finished, and Resume fetches the rest (a file stopped
+halfway starts over). Router downloads can also pause and keep their partial files.</p>
+{% endblock %}

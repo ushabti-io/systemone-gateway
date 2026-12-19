@@ -6,14 +6,29 @@
  · {{ m.size | size }} in {{ m.files | length }} files · <a href="https://huggingface.co/{{ m.id }}" rel="noopener noreferrer" target="_blank">huggingface.co</a></p>
 {% if m.weights %}
 <table>
-  <thead><tr><th>Weights</th><th>Format</th><th>Size</th><th>Fits the large-model budget? (estimate)</th></tr></thead>
+  <thead><tr><th>Weights</th><th>Format</th><th>Size</th><th>Fits the large-model budget? (estimate)</th><th>Download</th></tr></thead>
   <tbody>
   {% for w in m.weights %}
     <tr><td>{{ w.name }}{% if w.files | length > 1 %} ({{ w.files | length }} files){% endif %}</td><td>{{ w.format }}</td><td>{{ w.size | size }}</td>
-      <td class="{{ 'ok' if w.fit.fits else ('warn' if w.fit.fits is false else '') }}">{% if w.fit.fits is none %}unknown{% else %}{{ "yes" if w.fit.fits else "no" }}, about {{ w.fit.needs | size }} of {{ w.fit.budget | size }}{% endif %}</td></tr>
+      <td class="{{ 'ok' if w.fit.fits else ('warn' if w.fit.fits is false else '') }}">{% if w.fit.fits is none %}unknown{% else %}{{ "yes" if w.fit.fits else "no" }}, about {{ w.fit.needs | size }} of {{ w.fit.budget | size }}{% endif %}</td>
+      <td>{% set files = w.files | join("\n") %}
+        <form class="inline" hx-post="/ui/actions/downloads" hx-target="#download-result" hx-disabled-elt="find button"
+              hx-confirm="Download {{ w.name }} ({{ w.size | size }}) into the Hugging Face cache?">
+          <input type="hidden" name="repo" value="{{ m.id }}"><input type="hidden" name="files" value="{{ files }}">
+          <input type="hidden" name="via" value="hf"><button type="submit">Download</button></form>
+        {% if w.format == "gguf" %}{% for r in routers %}
+        <form class="inline" hx-post="/ui/actions/downloads" hx-target="#download-result" hx-disabled-elt="find button"
+              hx-confirm="Ask router {{ r }} to download {{ w.name }} ({{ w.size | size }})?">
+          <input type="hidden" name="repo" value="{{ m.id }}"><input type="hidden" name="files" value="{{ files }}">
+          <input type="hidden" name="via" value="router"><input type="hidden" name="upstream" value="{{ r }}">
+          <button type="submit">via {{ r }}</button></form>
+        {% endfor %}{% endif %}</td></tr>
   {% endfor %}
   </tbody>
 </table>
+<div id="download-result" aria-live="polite"></div>
+{% if free is not none %}<p class="small">Free disk space for the Hugging Face cache: {{ free | size }}. A download
+needs its size plus 2 GB and 5% to start. Progress is on the <a href="/ui/downloads">Downloads</a> page.</p>{% endif %}
 {% endif %}
 <details><summary>Files ({{ m.files | length }})</summary>
 <ul class="small">{% for f in m.files %}<li>{{ f.path }}{% if f.size %} ({{ f.size | size }}){% endif %}</li>{% endfor %}</ul></details>

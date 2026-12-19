@@ -55,6 +55,8 @@ def create_app(cfg: Config, api_key: str | None = None, config_path: str | None 
         async with app.state.reload_lock:   # waits for a reload still running; later ones are refused
             app.state.shutting_down = True
         await asyncio.gather(*app.state.retiring, return_exceptions=True)   # upstreams a reload is still stopping
+        if getattr(app.state, "downloads", None) is not None:
+            await app.state.downloads.close()   # fetch processes and router polls (downloads.py)
         for b in list(registry.values()):
             await b.stop()
         for u in list(upstreams.values()):

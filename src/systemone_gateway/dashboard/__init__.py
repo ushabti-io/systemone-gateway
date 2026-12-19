@@ -32,6 +32,7 @@ PAGES = [
     ("/ui/logs", "Logs", "logs.html"),
     ("/ui/disk", "On disk", "inventory.html"),
     ("/ui/hf", "Hugging Face", "hf.html"),
+    ("/ui/downloads", "Downloads", "downloads.html"),
     ("/ui/config", "Config", "config.html"),
 ]
 
@@ -95,6 +96,41 @@ def mount(app: FastAPI, cfg: Config, guard) -> None:
         return templates.TemplateResponse(request, "log_lines.html", {
             "lines": lines, "follow": follow == "on", "total": len(raw), "name": name})
 
+    # Registered before the generic /ui/actions/{what}/{target}/{action} route, which would match these paths too.
+    @app.post("/ui/actions/downloads", response_class=HTMLResponse, include_in_schema=False)
+    async def ui_download_start(request: Request):
+        """Download buttons on the Hugging Face page; the browser asks first (hx-confirm)."""
+        from ..admin import _json_or_form, start_download
+        data = await _json_or_form(request)
+        status, body = await start_download(app, {**data, "confirm": True})
+        ok = status == 200
+        text = (f"download {body['download']['id']} {body['download']['state']}; see the Downloads page"
+                if ok else body.get("detail", "failed"))
+        resp = templates.TemplateResponse(request, "action_result.html", {
+            "ok": ok, "verb": "Download", "target": str(data.get("repo", "")), "text": text})
+        resp.headers["HX-Trigger"] = "downloads-changed"
+        return resp
+
+    @app.post("/ui/actions/downloads/{job_id}/{action}", response_class=HTMLResponse, include_in_schema=False)
+    async def ui_download_action(request: Request, job_id: str, action: str):
+        from ..downloads import DownloadError
+        try:
+            job = await app.state.downloads.action(job_id, action)
+            ok, text = True, job.state
+        except DownloadError as e:
+            ok, text = False, e.detail
+        resp = templates.TemplateResponse(request, "action_result.html", {
+            "ok": ok, "verb": action.capitalize(), "target": f"download {job_id}", "text": text})
+        resp.headers["HX-Trigger"] = "downloads-changed"
+        return resp
+
+    @app.get("/ui/partials/downloads", response_class=HTMLResponse, include_in_schema=False)
+    async def ui_downloads(request: Request):
+        if not guard.authenticated(request):
+            return HTMLResponse("Sign in again to see downloads.", 401)
+        return templates.TemplateResponse(request, "download_rows.html", {
+            "jobs": app.state.downloads.rows(), "actions": _download_actions})
+
     @app.post("/ui/actions/{what}/{target}/{action}", response_class=HTMLResponse, include_in_schema=False)
     async def ui_action(request: Request, what: str, target: str, action: str):
         """Dashboard buttons. The guard has already checked Host, Origin, session and CSRF token (POST)."""
@@ -153,7 +189,15 @@ def mount(app: FastAPI, cfg: Config, guard) -> None:
             m, error = await asyncio.to_thread(hub.model, repo), None
         except hub.HubError as e:
             m, error = None, e.detail
-        return templates.TemplateResponse(request, "hf_model.html", {"m": m, "error": error, "repo": repo})
+        from ..downloads import free_bytes, routers_of
+        from ..inventory import hf_root
+        routers = routers_of(app)
+        try:
+            free = await asyncio.to_thread(free_bytes, hf_root())
+        except OSError:
+            free = None
+        return templates.TemplateResponse(request, "hf_model.html", {"m": m, "error": error, "repo": repo,
+                                                                     "routers": routers, "free": free})
 
     @app.post("/ui/actions/reload", response_class=HTMLResponse, include_in_schema=False)
     async def ui_reload(request: Request):
@@ -186,6 +230,17 @@ def mount(app: FastAPI, cfg: Config, guard) -> None:
             return HTMLResponse("Sign in again to see live state.", 401)
         return templates.TemplateResponse(request, "status.html", {"s": await app.state.status.read(),
                                                                    "now": time.time()})
+
+
+def _download_actions(job: dict) -> list[str]:
+    """The buttons a download row offers in its state."""
+    if job["state"] in ("queued", "running"):
+        return ["pause", "cancel"] if job["via"] == "router" else ["cancel"]
+    if job["state"] == "paused":
+        return ["resume", "cancel"]
+    if job["state"] in ("failed", "cancelled"):
+        return ["resume"]
+    return []
 
 
 def _size(n: int) -> str:

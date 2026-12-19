@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Downloads with progress (#20): Download buttons on the Hugging Face page and a Downloads page with progress,
+  cancel, pause and resume; `GET /admin/api/downloads`, `POST /admin/api/downloads` (without `confirm` it only
+  plans: sizes, files already cached, free space). A GGUF can go through a `llama-router` upstream, which downloads
+  it with its own API; everything else goes into the Hugging Face cache through `huggingface_hub` in a separate
+  process. One job at a time; refused with 507 when free disk space is short (SPEC 3.8).
 - Hugging Face browser (#19): the Hugging Face page searches the Hub (format filter, decision models only) and
   shows a repo's license, files, weight sets with a memory fit estimate, and its model card rendered with raw HTML
   off. `GET /admin/api/hf/search` and `/admin/api/hf/models/{org}/{name}`. Only `HF_TOKEN` from the environment is
