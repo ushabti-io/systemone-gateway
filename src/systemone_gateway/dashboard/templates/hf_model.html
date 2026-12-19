@@ -9,9 +9,9 @@
   <thead><tr><th>Weights</th><th>Format</th><th>Size</th><th>Fits the large-model budget? (estimate)</th><th>Download</th></tr></thead>
   <tbody>
   {% for w in m.weights %}
-    <tr><td>{{ w.name }}{% if w.files | length > 1 %} ({{ w.files | length }} files){% endif %}</td><td>{{ w.format }}</td><td>{{ w.size | size }}</td>
+    <tr><td>{{ w.name }}{% if w.files | length > 1 %} ({{ w.files | length }} files){% endif %}{% if w.support %} + {{ w.support | length }} config and tokenizer files{% endif %}</td><td>{{ w.format }}</td><td>{{ w.size | size }}</td>
       <td class="{{ 'ok' if w.fit.fits else ('warn' if w.fit.fits is false else '') }}">{% if w.fit.fits is none %}unknown{% else %}{{ "yes" if w.fit.fits else "no" }}, about {{ w.fit.needs | size }} of {{ w.fit.budget | size }}{% endif %}</td>
-      <td>{% set files = w.files | join("\n") %}
+      <td>{% set files = (w.files + w.support) | join("\n") %}
         <form class="inline" hx-post="/ui/actions/downloads" hx-target="#download-result" hx-disabled-elt="find button"
               hx-confirm="Download {{ w.name }} ({{ w.size | size }}) into the Hugging Face cache?">
           <input type="hidden" name="repo" value="{{ m.id }}"><input type="hidden" name="files" value="{{ files }}">

@@ -320,8 +320,11 @@ async def test_hf_model_page_offers_download_and_router_buttons(setup, router, m
     app = app_for(router)
     async with Client(app) as c:
         html = (await c.get(f"/ui/partials/hf/model?repo={GGUF}")).text
+        mlx = (await c.get(f"/ui/partials/hf/model?repo={REPO}")).text
     assert html.count('hx-post="/ui/actions/downloads"') == 4         # two quants: hf and via llama each
     assert 'name="upstream" value="llama"' in html and "Free disk space" in html
+    # safetensors weights are downloaded with the config and tokenizer files they need to load
+    assert 'value="model-00001.safetensors\n' in mlx and "\nconfig.json" in mlx and "via llama" not in mlx
 
 
 def test_fetch_main_reports_each_file_and_maps_errors(monkeypatch, capsys):
