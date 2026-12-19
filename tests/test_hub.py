@@ -141,6 +141,38 @@ def test_token_comes_only_from_the_environment(monkeypatch):
     assert hub.token() == "hf_x"
 
 
+def test_readme_stops_reading_at_the_limit(monkeypatch):
+    read = []
+
+    class Resp:
+        status_code = 200
+
+        def iter_bytes(self):
+            while True:                                   # an endless card
+                read.append(1)
+                yield "é".encode() * 5000                # 10 000 bytes, two per character
+
+    class Stream:
+        def __init__(self, *a, **kw):
+            pass
+
+        def __enter__(self):
+            return Resp()
+
+        def __exit__(self, *a):
+            return False
+
+    monkeypatch.setattr(hub.httpx, "stream", Stream)
+    text = hub.readme("org/big")
+    assert len(text.encode()) <= hub.MAX_CARD and len(read) == hub.MAX_CARD // 10000
+    Resp.status_code = 404
+    assert hub.readme("org/none") == ""
+    Resp.status_code = 403
+    with pytest.raises(hub.HubError) as e:
+        hub.readme("org/gated")
+    assert e.value.status == 403
+
+
 def test_repo_names_are_checked(fake):
     for bad in ("../etc", "a/b/c", "nohash", "a/b?c", "org/foo--bar", "org/-x", "org/x.", "o/" + "x" * 100):
         with pytest.raises(hub.HubError) as e:
@@ -181,10 +213,13 @@ def test_readme_statuses(monkeypatch):
     monkeypatch.delenv("HF_TOKEN", raising=False)
     seen = {}
 
-    def get(url, headers=None, **kw):
+    from contextlib import contextmanager
+
+    @contextmanager
+    def stream(method, url, headers=None, **kw):
         seen.update(url=url, headers=headers)
-        return httpx.Response(seen["status"], text="# card", request=httpx.Request("GET", url))
-    monkeypatch.setattr(httpx, "get", get)
+        yield httpx.Response(seen["status"], text="# card", request=httpx.Request("GET", url))
+    monkeypatch.setattr(httpx, "stream", stream)
     seen["status"] = 200
     assert hub.readme("o/m") == "# card"
     assert seen["url"].endswith("/o/m/resolve/main/README.md") and "authorization" not in {
