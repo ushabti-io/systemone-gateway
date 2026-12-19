@@ -54,6 +54,7 @@ class Job:
     size: int                          # bytes of all chosen files
     todo: int                          # bytes not yet in the cache when the job was made
     revision: str = "main"
+    sha: str | None = None             # the commit main pointed to at planning; cache checks use it
     upstream: str | None = None
     model: str | None = None           # router: "org/name:TAG"
     state: str = "queued"              # queued, running, paused, done, failed, cancelled
@@ -156,7 +157,9 @@ class Downloads:
         # (seen with llama-server 1.2.0), so the same cache check and volume apply to both ways.
         from .inventory import hf_root
         target = hf_root()
-        have = await asyncio.to_thread(lambda: [f for f in files if _cached(m["id"], revision, f)])
+        # Cache checks use the commit the Hub reported, not the local refs/main, which may name an older snapshot.
+        sha = m.get("sha") or revision
+        have = await asyncio.to_thread(lambda: [f for f in files if _cached(m["id"], sha, f)])
         todo = size - sum(sizes[f] for f in have)
         plan["cached"] = have
         free = free_bytes(target)
@@ -186,7 +189,7 @@ class Downloads:
             if j.state in ACTIVE + ("paused",) and j.repo == plan["repo"] and set(j.files) & set(plan["files"]):
                 raise DownloadError(409, f"download {j.id} already has these files ({j.state})")
         job = Job(id=str(next(self._ids)), via=plan["via"], repo=plan["repo"], files=plan["files"],
-                  size=plan["size"], todo=plan["todo"], revision=plan["revision"], upstream=plan["upstream"],
+                  size=plan["size"], todo=plan["todo"], revision=plan["revision"], sha=plan["sha"], upstream=plan["upstream"],
                   model=plan["model"], sizes=plan["sizes"])
         self.jobs[job.id] = job
         log.info("download %s: queued %s %s (%d files, %d bytes) via %s", job.id, job.repo,
@@ -220,7 +223,7 @@ class Downloads:
     async def _space_ok(self, job: Job) -> None:
         """Refuse to start when the files still missing no longer fit, as checked when the job was made."""
         from .inventory import hf_root
-        missing = await asyncio.to_thread(lambda: [f for f in job.files if not _cached(job.repo, job.revision, f)])
+        missing = await asyncio.to_thread(lambda: [f for f in job.files if not _cached(job.repo, job.sha or job.revision, f)])
         left = sum(job.sizes.get(f, 0) for f in missing)
         free = await asyncio.to_thread(free_bytes, hf_root())
         if free < needed(left):
@@ -263,14 +266,22 @@ class Downloads:
         if job.state == "queued":
             return                                           # _job sees _stop when its turn comes
         if job.via == "router":
-            if how == "cancel":
-                await self._router_call(job, "DELETE", "/models", params={"model": job.model})
-            else:
-                await self._router_call(job, "POST", "/models/unload", json={"model": job.model})
+            try:
+                await self._router_stop(job)
+            except DownloadError:
+                if job.state != "running":
+                    raise
+                # the router may not know the download yet (still starting): the watch loop sends it again
         elif job._proc is not None:
             await _interrupt(job._proc)
         if job._task is not None:
             await asyncio.wait([job._task], timeout=15)
+
+    async def _router_stop(self, job: Job) -> None:
+        if job._stop == "cancel":
+            await self._router_call(job, "DELETE", "/models", params={"model": job.model})
+        else:
+            await self._router_call(job, "POST", "/models/unload", json={"model": job.model})
 
     async def close(self) -> None:
         """Gateway shutdown: stop running fetch processes (with their process group) and job tasks."""
@@ -287,7 +298,7 @@ class Downloads:
     async def _hf(self, job: Job) -> None:
         from .inventory import hf_root
         sizes = job.sizes
-        todo = await asyncio.to_thread(lambda: [f for f in job.files if not _cached(job.repo, job.revision, f)])
+        todo = await asyncio.to_thread(lambda: [f for f in job.files if not _cached(job.repo, job.sha or job.revision, f)])
         base = job.todo - sum(sizes.get(f, 0) for f in todo)  # bytes fetched by an earlier run of this job
         job.done = max(0, base)
         job.files_done = [f for f in job.files if f not in todo]
@@ -362,6 +373,8 @@ class Downloads:
             await u.ensure()                         # starts the router if it has a launch block
         except BackendUnavailable as e:
             raise DownloadError(503, f"router {job.upstream} unavailable: {e}") from e
+        if job._stop:                                 # stopped while the router started: start nothing
+            return self._end(job, "cancelled" if job._stop == "cancel" else "paused")
         events = asyncio.create_task(self._router_events(job, u))
         try:
             await self._router_call(job, "POST", "/models", json={"model": job.model})
@@ -418,6 +431,11 @@ class Downloads:
                 seen = True
                 if st.get("progress"):                # older routers put it here (llama.cpp README); 1.2.0 does not
                     _progress(job, st)
+                if job._stop:                         # a stop sent before the download existed: send it again
+                    try:
+                        await self._router_stop(job)
+                    except DownloadError:
+                        pass
                 continue
             if job._stop == "cancel":
                 return self._end(job, "cancelled")

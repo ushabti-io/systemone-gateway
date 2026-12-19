@@ -383,6 +383,48 @@ async def test_router_poll_failures_are_retried_then_paused(setup, router, monke
         assert entry["status"]["value"] == "incomplete"
 
 
+async def test_cache_check_uses_the_hub_commit_not_a_stale_refs_main(setup):
+    root = setup / "hub" / f"models--{REPO.replace('/', '--')}"
+    old = "b" * 40
+    (root / "snapshots" / old).mkdir(parents=True)
+    (root / "snapshots" / old / "config.json").write_text("{}")
+    (root / "refs").mkdir()
+    (root / "refs" / "main").write_text(old)                        # main has moved on to SHA on the Hub
+    app = app_for()
+    async with Client(app) as c:
+        plan = (await post(c, "/admin/api/downloads", {"repo": REPO, "files": ["config.json"]})).json()["plan"]
+        assert plan["cached"] == [] and plan["todo"] == 100
+        r = await post(c, "/admin/api/downloads", {"repo": REPO, "files": ["config.json"], "confirm": True})
+        j = await wait_state(app, r.json()["download"]["id"], ("done", "failed"))
+    assert j.state == "done" and j.files_done == ["config.json"]
+    assert (root / "snapshots" / SHA / "config.json").exists()      # fetched into the current snapshot
+
+
+async def test_router_stop_while_starting_starts_nothing(setup, router, monkeypatch):
+    from systemone_gateway.backends.upstream import Upstream
+    gate = asyncio.Event()
+    real = Upstream.ensure
+
+    async def slow_ensure(self):
+        await gate.wait()
+        return await real(self)
+    monkeypatch.setattr(Upstream, "ensure", slow_ensure)
+    app = app_for(router)
+    async with Client(app) as c:
+        r = await post(c, "/admin/api/downloads", {"repo": GGUF, "files": ["Kev-4B-Q8_0.gguf"], "via": "router",
+                                                   "confirm": True})
+        job = app.state.downloads.get(r.json()["download"]["id"])
+        job.model = f"{GGUF}:Q8_0-never-started"
+        await wait_state(app, job.id, ("running",))
+        stop = asyncio.create_task(c.act(f"/admin/api/downloads/{job.id}/cancel"))
+        await asyncio.sleep(0.2)
+        gate.set()
+        assert (await stop).json()["state"] == "cancelled"
+    async with httpx.AsyncClient() as raw:
+        ids = [m["id"] for m in (await raw.get(f"{router}/models")).json()["data"]]
+    assert job.model not in ids                                     # POST /models was never sent
+
+
 async def test_posts_need_csrf(setup):
     app = app_for()
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://127.0.0.1:8700") as c:
