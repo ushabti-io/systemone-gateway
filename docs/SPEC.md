@@ -401,7 +401,8 @@ names); the page also lists the decision repos the gateway knows (the router GGU
 ### 3.8 Downloads
 
 A download job fetches chosen files of one Hub repo; what may be fetched is checked against the repo's file list
-from `model_info`, and the revision is pinned to the commit `model_info` reports. There are two ways, and the gateway
+from `model_info`. Files are fetched from the `main` branch, so huggingface_hub writes `refs/main` and the
+config's `hf://org/name` references find them; the plan also reports the commit `main` pointed to. There are two ways, and the gateway
 re-implements neither:
 
 - `via: router`, for one GGUF quant and an upstream with `kind: llama-router` that a model uses. The gateway calls
@@ -422,7 +423,10 @@ re-implements neither:
   huggingface_hub 1.x does not continue a partial file, so a file stopped halfway starts over.
 
 One job runs at a time; later ones queue. Before a job is made, free space on the Hugging Face cache's volume must be at least the bytes
-still to fetch plus 2 GiB plus 5%, or it is refused with 507. Jobs are kept in memory: they survive a page reload
+still to fetch plus 2 GiB plus 5%, or it is refused with 507. The check runs again when a queued or resumed job
+starts, since an earlier job may have used the space. A router job keeps its slot through failed progress polls
+for 30 s; after that it asks the router to pause the download (partial files kept) and is marked failed, so
+nothing keeps downloading unseen. Jobs are kept in memory: they survive a page reload
 but not a gateway restart. On shutdown the gateway stops running fetch processes with their process group.
 
 ## 4. Target models

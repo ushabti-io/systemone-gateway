@@ -99,7 +99,8 @@ async def test_plan_without_confirm_starts_nothing(setup):
         r = await post(c, "/admin/api/downloads", {"repo": REPO, "files": ["config.json", "model-00001.safetensors"]})
         assert r.status_code == 200 and r.json()["started"] is False
         plan = r.json()["plan"]
-        assert plan["size"] == 200 and plan["todo"] == 200 and plan["revision"] == SHA and plan["enough"]
+        assert plan["size"] == 200 and plan["todo"] == 200 and plan["enough"]
+        assert plan["revision"] == "main" and plan["sha"] == SHA    # by branch, so refs/main gets written
         assert plan["needs"] == 200 + downloads.MARGIN_BYTES + 10 and plan["cached"] == []
         assert (await c.get("/admin/api/downloads")).json() == {"downloads": []}
 
@@ -146,6 +147,7 @@ async def test_hf_download_progress_and_done(setup):
         assert any(0 < x < 200 for x in seen)                    # progress was reported on the way
         snap = setup / "hub" / f"models--{REPO.replace('/', '--')}" / "snapshots" / SHA
         assert (snap / "config.json").exists()
+        assert (snap.parent.parent / "refs" / "main").read_text() == SHA   # hf://org/name resolves through it
         # A second plan sees both files in the cache: nothing left to fetch.
         plan = (await post(c, "/admin/api/downloads", {"repo": REPO, "files": ["config.json"]})).json()["plan"]
         assert plan["cached"] == ["config.json"] and plan["todo"] == 0
@@ -264,8 +266,11 @@ async def test_router_pause_resume_cancel(setup, router):
 
 
 async def test_router_plan_counts_files_already_in_the_hf_cache(setup, router):
-    snap = setup / "hub" / f"models--{GGUF.replace('/', '--')}" / "snapshots" / SHA
+    root = setup / "hub" / f"models--{GGUF.replace('/', '--')}"
+    snap = root / "snapshots" / SHA
     snap.mkdir(parents=True)
+    (root / "refs").mkdir()
+    (root / "refs" / "main").write_text(SHA)
     (snap / "Kev-4B-Q8_0.gguf").write_bytes(b"x" * 100)
     app = app_for(router)
     async with Client(app) as c:
@@ -299,6 +304,83 @@ async def test_router_refusal_is_reported(setup, router):
                                                    "via": "router", "confirm": True})
         j = await wait_state(app, r.json()["download"]["id"], ("failed", "done"))
         assert j.state == "failed" and "answered 400: model validation failed" in j.detail
+
+
+async def test_queued_job_rechecks_disk_space_when_it_starts(setup, monkeypatch):
+    app = app_for()
+    async with Client(app) as c:
+        a = (await post(c, "/admin/api/downloads", {"repo": REPO, "files": ["hang.safetensors"],
+                                                    "confirm": True})).json()["download"]["id"]
+        b = (await post(c, "/admin/api/downloads", {"repo": REPO, "files": ["config.json"],
+                                                    "confirm": True})).json()["download"]["id"]
+        await wait_state(app, a, ("running",))
+        monkeypatch.setattr(downloads, "free_bytes", lambda p: 0)   # the first job filled the disk
+        await c.act(f"/admin/api/downloads/{a}/cancel")
+        j = await wait_state(app, b, ("failed", "done"))
+        assert j.state == "failed" and "not enough free disk space" in j.detail
+
+
+async def test_cancel_during_the_cache_check_starts_no_process(setup, monkeypatch):
+    app = app_for()
+    started = []
+    real = asyncio.create_subprocess_exec
+
+    async def spy(*a, **kw):
+        started.append(a)
+        return await real(*a, **kw)
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", spy)
+    gate = asyncio.Event()
+    real_cached = downloads._cached
+    calls = []
+
+    def slow_cached(*a):
+        calls.append(a)
+        if len(calls) > 2:                     # plan and _space_ok pass; _hf's own check waits for the cancel
+            import time
+            while not gate.is_set():
+                time.sleep(0.01)
+        return real_cached(*a)
+    monkeypatch.setattr(downloads, "_cached", slow_cached)
+    async with Client(app) as c:
+        job_id = (await post(c, "/admin/api/downloads", {"repo": REPO, "files": ["config.json"],
+                                                         "confirm": True})).json()["download"]["id"]
+        await wait_state(app, job_id, ("running",))
+        for _ in range(100):
+            if len(calls) > 2:
+                break
+            await asyncio.sleep(0.01)
+        stop = asyncio.create_task(c.act(f"/admin/api/downloads/{job_id}/cancel"))
+        await asyncio.sleep(0.1)
+        gate.set()
+        r = await stop
+        assert r.json()["state"] == "cancelled" and started == []
+
+
+async def test_router_poll_failures_are_retried_then_paused(setup, router, monkeypatch):
+    monkeypatch.setattr(downloads, "POLL_GRACE_S", 0.3)
+    app = app_for(router)
+    async with Client(app) as c:
+        r = await post(c, "/admin/api/downloads", {"repo": GGUF, "files": ["Kev-4B-Q4_K_M.gguf"], "via": "router",
+                                                   "confirm": True})
+        job = app.state.downloads.get(r.json()["download"]["id"])
+        job.model = f"{GGUF}:Q4_K_M-slow-poll"
+        await wait_state(app, job.id, ("running",))
+        await asyncio.sleep(0.2)
+        calls = []
+        real = downloads.Downloads._router_call
+
+        async def flaky(self, j, method, path, **kw):
+            calls.append((method, path))
+            if method == "GET":
+                raise downloads.DownloadError(503, "router not reachable: ConnectError")
+            return await real(self, j, method, path, **kw)
+        monkeypatch.setattr(downloads.Downloads, "_router_call", flaky)
+        j = await wait_state(app, job.id, ("failed",))
+        assert sum(1 for m, _ in calls if m == "GET") > 1            # retried, not failed on the first error
+        assert ("POST", "/models/unload") in calls                    # and paused on the router before giving up
+        async with httpx.AsyncClient() as raw:
+            entry = next(m for m in (await raw.get(f"{router}/models")).json()["data"] if m["id"] == job.model)
+        assert entry["status"]["value"] == "incomplete"
 
 
 async def test_posts_need_csrf(setup):

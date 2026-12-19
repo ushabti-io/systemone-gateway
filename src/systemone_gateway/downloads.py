@@ -31,6 +31,7 @@ from .logs import log
 
 MARGIN_BYTES = 2 * 1024 ** 3           # free space kept after a download: 2 GiB ...
 MARGIN_SHARE = 0.05                    # ... plus 5 % of the download
+POLL_GRACE_S = 30                      # router polls may fail this long before the job counts as failed
 UNLISTED_S = 60                        # a router download not listed by then has failed
 POLL_S = 1.0                           # how often progress is read (router API, cache folder)
 FETCH = [sys.executable, "-m", "systemone_gateway.fetch"]      # tests point this at a stand-in
@@ -143,9 +144,11 @@ class Downloads:
         if unknown:
             raise DownloadError(422, f"not files of {repo}: {', '.join(unknown[:5])}")
         files = list(dict.fromkeys(files))
-        revision = m.get("sha") or "main"
+        # Fetch by branch, not by commit: huggingface_hub then writes refs/main, which `hf://org/name` references in
+        # the config resolve through (config.local_path). The commit is reported so the plan says what main was.
+        revision = "main"
         size = sum(sizes[f] for f in files)
-        plan = {"repo": m["id"], "files": files, "via": via, "revision": revision, "size": size,
+        plan = {"repo": m["id"], "files": files, "via": via, "revision": revision, "sha": m.get("sha"), "size": size,
                 "upstream": None, "model": None, "sizes": {f: sizes[f] for f in files}}
         if via == "router":
             plan.update(self._router_target(data.get("upstream"), m["id"], files))
@@ -201,6 +204,7 @@ class Downloads:
                 return self._end(job, "cancelled" if job._stop == "cancel" else "paused")
             job.state = "running"
             try:
+                await self._space_ok(job)                    # again: queued jobs and resumes passed it earlier
                 if job.via == "router":
                     await self._router(job)
                 else:
@@ -212,6 +216,16 @@ class Downloads:
                 raise
             except Exception as e:                           # noqa: BLE001 (one job's failure must not end others)
                 self._end(job, "failed", f"{type(e).__name__}: {e}")
+
+    async def _space_ok(self, job: Job) -> None:
+        """Refuse to start when the files still missing no longer fit, as checked when the job was made."""
+        from .inventory import hf_root
+        missing = await asyncio.to_thread(lambda: [f for f in job.files if not _cached(job.repo, job.revision, f)])
+        left = sum(job.sizes.get(f, 0) for f in missing)
+        free = await asyncio.to_thread(free_bytes, hf_root())
+        if free < needed(left):
+            raise DownloadError(507, f"not enough free disk space: {left} bytes to fetch plus a margin needs "
+                                     f"{needed(left)}, {free} free")
 
     def _end(self, job: Job, state: str, detail: str | None = None) -> None:
         job.state, job.detail, job.finished = state, detail, time.time()
@@ -282,9 +296,13 @@ class Downloads:
             return self._end(job, "done")
         blobs = hf_root() / ("models--" + job.repo.replace("/", "--")) / "blobs"
         started = time.time()
+        if job._stop:                                        # cancelled during the cache check: start nothing
+            return self._end(job, "cancelled", "files already fetched are kept; resume fetches the rest")
         proc = job._proc = await asyncio.create_subprocess_exec(
             *FETCH, job.repo, job.revision, *todo, stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.DEVNULL, start_new_session=True)
+        if job._stop:                                        # cancel came while the process was being made
+            await _interrupt(proc)
         error, finished = None, 0
         lines: list[dict] = []
         reader = asyncio.create_task(_lines(proc.stdout, lines))
@@ -374,11 +392,24 @@ class Downloads:
             return
 
     async def _router_watch(self, job: Job) -> None:
-        seen, polls = False, 0
+        seen, polls, errors = False, 0, 0
         while True:
             polls += 1
             await asyncio.sleep(POLL_S)
-            body = await self._router_call(job, "GET", "/models")
+            try:
+                body = await self._router_call(job, "GET", "/models")
+                errors = 0
+            except DownloadError:
+                errors += 1                           # the router may still be downloading: keep the slot
+                if errors * POLL_S < POLL_GRACE_S and not job._stop:
+                    continue
+                # Give up, but leave nothing running unseen: ask the router to pause it (partial files kept), so
+                # resume continues and the next job does not run beside it.
+                try:
+                    await self._router_call(job, "POST", "/models/unload", json={"model": job.model})
+                except DownloadError:
+                    pass
+                raise
             entry = next((m for m in body.get("data", []) if str(m.get("id", "")).lower() == job.model.lower()),
                          None)
             st = (entry or {}).get("status") or {}

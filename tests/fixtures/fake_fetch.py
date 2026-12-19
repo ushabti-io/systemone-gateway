@@ -2,7 +2,7 @@
 
 usage: python fake_fetch.py REPO REVISION FILE [FILE ...]
 For each file it grows a `blobs/<n>.<id>.incomplete` file in 4 steps of 0.1 s (FAKE_FETCH_STEP_S), then puts the
-file in `snapshots/REVISION/` and prints {"file", "done": true}, the same lines as the real fetch. A file named
+file in `snapshots/<commit>/` (and `refs/REVISION` for a branch) and prints {"file", "done": true}, the same lines as the real fetch. A file named
 with "fail" prints {"error", "status": 403} and exits 1. A file named with "hang" never finishes. SIGINT removes the
 partial file and exits 130, as huggingface_hub does.
 """
@@ -17,8 +17,12 @@ from pathlib import Path
 def main(argv):
     repo, revision, files = argv[0], argv[1], argv[2:]
     root = Path(os.environ["HF_HUB_CACHE"]) / ("models--" + repo.replace("/", "--"))
-    blobs, snap = root / "blobs", root / "snapshots" / revision
+    commit = revision if len(revision) == 40 else "a" * 40
+    blobs, snap = root / "blobs", root / "snapshots" / commit
     blobs.mkdir(parents=True, exist_ok=True)
+    if commit != revision:                    # a branch: record where it points, as huggingface_hub does
+        (root / "refs").mkdir(exist_ok=True)
+        (root / "refs" / revision).write_text(commit)
     step = float(os.environ.get("FAKE_FETCH_STEP_S", "0.1"))
     for f in files:
         if "fail" in f:
