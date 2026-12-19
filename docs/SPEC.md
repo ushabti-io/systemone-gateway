@@ -279,8 +279,8 @@ Every response from these routes carries `X-Frame-Options: DENY`, a CSP with `fr
 | `GET /admin/api/inventory` | Model weights on disk (3.6): per repo the root, format, size, revisions, whether the download looks unfinished, and the configured models that use it; plus configured models whose weights are missing, with the `hf download` command |
 | `POST /admin/api/inventory/delete` | `{"root": "hf" \| "lmstudio", "repo": "org/name", "confirm": true}` deletes one repo the scan found; without `confirm` it only answers what would be deleted. 404 not found by the scan; 403 not a real folder directly under its root |
 | `GET /ui/partials/inventory`, `POST /ui/actions/inventory/delete` | The On disk page's tables and Delete button (the browser asks for confirmation first) |
-| `GET /admin/api/hf/search` | Search the Hugging Face Hub (3.7): `q`, `format` (`gguf`, `mlx`, `safetensors`), `decision` (adds the term `systemone`), `limit` up to 100. 200 with `results` (id, formats, license, downloads, likes, gated) and `token` (whether `HF_TOKEN` is set, never its value); 422 unknown format; 502 the Hub could not be reached |
-| `GET /admin/api/hf/models/{org}/{name}` | One Hub repo: license, gated, private, files with sizes, weight sets (each GGUF quant with its split parts, or all `.safetensors`) with a memory fit estimate, and the model card as sanitized HTML (`card=false` skips it). 403 gated without access; 404 not found or private; 422 not `org/name` |
+| `GET /admin/api/hf/search` | Search the Hugging Face Hub (3.7): `q`, `format` (`gguf`, `mlx`, `safetensors`), `decision` (only repos with the Hub tag `decision-model`), `limit` up to 100. 200 with `results` (id, formats, license, downloads, likes, gated) and `token` (whether `HF_TOKEN` is set, never its value); 422 unknown format; 502 the Hub could not be reached |
+| `GET /admin/api/hf/models/{org}/{name}` | One Hub repo: license, gated, private, files with sizes, weight sets (each GGUF quant with its split parts, or all `.safetensors`) with a memory fit estimate, and the model card as sanitized HTML (`card=false` skips it). 403 gated without access; 404 not found or private; 422 not `org/name` as the Hub client accepts it |
 | `GET /ui/partials/hf/search`, `GET /ui/partials/hf/model` | The Hugging Face page's results and model view |
 | `GET /admin/api/downloads` | Download jobs, newest first (3.8): id, repo, files, `via` (`hf` or `router`), upstream and router model, state (`queued`, `running`, `paused`, `done`, `failed`, `cancelled`), bytes `todo` and `done`, `progress`, the files finished, and an error `detail`. In memory, cleared on restart |
 | `POST /admin/api/downloads` | `{"repo": "org/name", "files": [...], "via": "hf" \| "router", "upstream": key, "confirm": true}`. Without `confirm`: the plan (size, bytes still to fetch, files already cached, free space, whether it is enough) and nothing starts. 200 with the job; 422 a file not in the repo, or a router download that is not one GGUF quant or names no `llama-router` upstream; 404/403 repo not found or gated; 409 another unfinished job has these files; 507 not enough free disk space |
@@ -394,7 +394,8 @@ and `file:` links are not made into links. The dashboard's CSP keeps images and 
 
 The memory fit is an estimate and is labelled as one: weights times 1.15 (KV cache and buffers, a rough factor)
 against 75% of physical memory, the upper end of what macOS lets the GPU wire by default. "Decision models only"
-adds the search term `systemone`; the page also lists the decision repos the gateway knows (the router GGUFs in
+keeps repos with the Hub tag `decision-model` (Kev, its GGUFs and Clef carry it; the search text only matches repo
+names); the page also lists the decision repos the gateway knows (the router GGUFs in
 `presets` and the repos the config refers to, 3.6). Each weight set has a Download button (3.8).
 
 ### 3.8 Downloads
