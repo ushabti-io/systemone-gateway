@@ -1,0 +1,22 @@
+{# One Hub repo (issue #19). m.card_html is rendered by hub.render_card with raw HTML off, so it is safe here. #}
+{% if error %}<p class="result warn">{{ repo }}: {{ error }}</p>
+{% else %}
+<h2>{{ m.id }}</h2>
+<p>License: <strong>{{ m.license or "not stated" }}</strong>{% if m.gated %} · gated ({{ m.gated }}){% endif %}{% if m.private %} · private{% endif %}
+ · {{ m.size | size }} in {{ m.files | length }} files · <a href="https://huggingface.co/{{ m.id }}" rel="noopener noreferrer" target="_blank">huggingface.co</a></p>
+{% if m.weights %}
+<table>
+  <thead><tr><th>Weights</th><th>Format</th><th>Size</th><th>Fits the large-model budget? (estimate)</th></tr></thead>
+  <tbody>
+  {% for w in m.weights %}
+    <tr><td>{{ w.name }}{% if w.files | length > 1 %} ({{ w.files | length }} files){% endif %}</td><td>{{ w.format }}</td><td>{{ w.size | size }}</td>
+      <td class="{{ 'ok' if w.fit.fits else ('warn' if w.fit.fits is false else '') }}">{% if w.fit.fits is none %}unknown{% else %}{{ "yes" if w.fit.fits else "no" }}, about {{ w.fit.needs | size }} of {{ w.fit.budget | size }}{% endif %}</td></tr>
+  {% endfor %}
+  </tbody>
+</table>
+{% endif %}
+<details><summary>Files ({{ m.files | length }})</summary>
+<ul class="small">{% for f in m.files %}<li>{{ f.path }}{% if f.size %} ({{ f.size | size }}){% endif %}</li>{% endfor %}</ul></details>
+{% if m.card_error %}<p class="result warn">Model card: {{ m.card_error }}</p>
+{% elif m.card_html %}<section class="card">{{ m.card_html | safe }}</section>{% endif %}
+{% endif %}

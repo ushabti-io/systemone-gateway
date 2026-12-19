@@ -1,0 +1,15 @@
+{# Hub search results (issue #19). #}
+{% if error %}<p class="result warn">{{ error }}</p>
+{% elif not rows %}<p>No models found.</p>
+{% else %}
+<table>
+  <thead><tr><th>Repo</th><th>Formats</th><th>License</th><th>Downloads</th><th>Likes</th><th></th></tr></thead>
+  <tbody>
+  {% for r in rows %}
+    <tr><td><a href="/ui/hf#hf-model" hx-get="/ui/partials/hf/model?repo={{ r.id | urlencode }}" hx-target="#hf-model">{{ r.id }}</a></td>
+      <td>{{ r.formats | join(", ") }}</td><td>{{ r.license or "" }}</td><td>{{ r.downloads or 0 }}</td>
+      <td>{{ r.likes or 0 }}</td><td>{{ "gated" if r.gated else "" }}</td></tr>
+  {% endfor %}
+  </tbody>
+</table>
+{% endif %}
