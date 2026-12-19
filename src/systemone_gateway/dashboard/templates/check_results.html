@@ -1,0 +1,15 @@
+{# Results of a dashboard check (issue #23), swapped into #check-results. Same fields as `systemone-gateway check --json`. #}
+<table class="check-results">
+  <thead><tr><th>Model</th><th>Result</th><th>Seconds</th><th>Answer or detail</th></tr></thead>
+  <tbody>
+  {% for r in results %}
+    <tr>
+      <td>{{ r.model }}</td>
+      <td class="{{ 'ok' if r.result == 'ok' else 'warn' }}">{{ r.result }}</td>
+      <td>{{ "%.2f" | format(r.seconds) }}</td>
+      <td>{% if r.answer %}team={{ r.answer.team }} confidence={{ r.answer.confidence }} urgent={{ r.answer.urgent }}{% if r.note %} ({{ r.note }}){% endif %}{% else %}{{ r.detail or "" }}{% endif %}</td>
+    </tr>
+  {% endfor %}
+  </tbody>
+</table>
+<p class="note">{% for k, v in counts.items() if v %}{{ v }} {{ k }}{{ ", " if not loop.last }}{% endfor %}</p>

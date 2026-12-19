@@ -63,7 +63,7 @@ remote page look like it is on localhost. So the admin API (#12) comes before an
 |---|---|---|
 | 0. Decide and secure | #11 stack and hosting (decided), #12 admin API with local-only guard | Decisions recorded below; guard tests pass |
 | 1. See the server | #13 shell, #14 overview (upstreams, models, residency), #16 logs with live follow, #17 recent requests and latency | Overview and logs work against real upstreams on the Mac |
-| 2. Control the server | #15 load, unload, restart; #22 config reload without restart; #23 check and bench from the UI | Load and unload of a llama-router model and clef verified on the Mac |
+| 2. Control the server | #15 load, unload, restart; #22 config reload without restart; #23 check from the UI | Load and unload of a llama-router model and clef verified on the Mac |
 | 3. Models from Hugging Face | #18 local inventory, #19 Hub browser, #20 downloads with progress, #21 config editor | A model found on the Hub can be downloaded, added to models.yaml and answer a request without restarting |
 | Wrap up | #24 docs and security model | README, SPEC and CHANGELOG updated; release 0.2.0 |
 
@@ -83,4 +83,6 @@ Decided 2026-12-13 (#11):
   GLiDE-mlx-8bit download.
 - A GitHub Release page per tag, generated from CHANGELOG.md.
 - SPEC open questions: normalising extras across models; binding to the LAN with an API key.
+- Bench from the dashboard (left out of #23): a long run that needs a background job with progress, like the
+  download jobs of #20.
 - A memory budget for large models served outside llama.cpp (glide-mlx, wrap), beyond the one-large-model rule.

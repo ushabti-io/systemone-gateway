@@ -1,5 +1,6 @@
 {% extends "base.html" %}
 {% block content %}
+<p><button hx-post="/ui/actions/check" hx-target="#check-results" hx-disabled-elt="this">Check all</button></p>
 <table>
   <thead><tr><th>Model</th><th>Backend</th><th>Upstream</th><th>Large</th><th>License</th><th>Actions</th></tr></thead>
   <tbody>
@@ -8,12 +9,18 @@
       <td>{{ name }}</td><td>{{ m.backend }}</td>
       <td>{{ m.upstream or (("model:" ~ name) if m.base_url else "") }}</td>
       <td>{{ "yes" if m.large else "" }}</td><td>{{ m.license or "" }}</td>
-      <td class="actions">{% include "model_actions.html" %}</td>
+      <td class="actions">{% include "model_actions.html" %}
+        <button hx-post="/ui/actions/check/{{ name | urlencode }}" hx-target="#check-results"
+                hx-disabled-elt="this">Check</button></td>
     </tr>
   {% endfor %}
   </tbody>
 </table>
 <div id="action-result" aria-live="polite"></div>
+<div id="check-results" aria-live="polite"></div>
 <p class="note">Load warms a model the way a request would, so the one-large-model rule applies. Unload frees its
 memory through the upstream's <code>unload_path</code>, or by stopping an upstream the gateway launched.</p>
+<p class="note">Check sends the canned request of <code>systemone-gateway check</code> through the gateway, one model
+at a time, and shows ok, missing, down, rejected or error. A model whose upstream starts on first request loads
+first, so a check can take minutes.</p>
 {% endblock %}

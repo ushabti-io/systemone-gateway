@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Run `systemone-gateway check` from the dashboard (#23): Check and Check all buttons on the Models page, and
+  `POST /admin/api/check` (all models) or `/admin/api/check/{name}`. It shares `check.py`'s canned request and
+  classification and sends it through the gateway's own `/v1/systemone`, one model at a time; a second check
+  while one runs gets 409. Bench from the dashboard is not included.
 - Hugging Face browser (#19): the Hugging Face page searches the Hub (format filter, decision models only) and
   shows a repo's license, files, weight sets with a memory fit estimate, and its model card rendered with raw HTML
   off. `GET /admin/api/hf/search` and `/admin/api/hf/models/{org}/{name}`. Only `HF_TOKEN` from the environment is
