@@ -263,6 +263,22 @@ async def test_router_plan_counts_every_part_of_the_quant(setup, router):
     assert plan["files"] == ["Q8_0/Big-Q8_0-00001-of-00002.gguf", "Q8_0/Big-Q8_0-00002-of-00002.gguf"]
 
 
+async def test_resume_is_refused_while_another_job_has_the_files(setup):
+    app = app_for()
+    async with Client(app) as c:
+        first = (await post(c, "/admin/api/downloads", {"repo": REPO, "files": ["hang.safetensors"],
+                                                        "confirm": True})).json()["download"]["id"]
+        await wait_state(app, first, ("running",))
+        assert (await c.act(f"/admin/api/downloads/{first}/cancel")).json()["state"] == "cancelled"
+        second = (await post(c, "/admin/api/downloads", {"repo": REPO, "files": ["hang.safetensors"],
+                                                         "confirm": True})).json()["download"]["id"]
+        # Two jobs owning one file would let one's cancel stop the other's download.
+        r = await c.act(f"/admin/api/downloads/{first}/resume")
+        assert r.status_code == 409 and f"download {second}" in r.json()["detail"]
+        assert app.state.downloads.get(first).state == "cancelled"
+        await c.act(f"/admin/api/downloads/{second}/cancel")
+
+
 async def test_router_pause_resume_cancel(setup, router):
     app = app_for(router)
     async with Client(app) as c:

@@ -210,9 +210,7 @@ class Downloads:
         if not plan["enough"]:
             raise DownloadError(507, f"not enough free disk space: {plan['todo']} bytes to fetch plus a margin "
                                      f"needs {plan['needs']}, {plan['free']} free")
-        for j in self.jobs.values():
-            if j.state in ACTIVE + ("paused",) and j.repo == plan["repo"] and set(j.files) & set(plan["files"]):
-                raise DownloadError(409, f"download {j.id} already has these files ({j.state})")
+        self._conflict(plan["repo"], plan["files"])
         job = Job(id=str(next(self._ids)), via=plan["via"], repo=plan["repo"], files=plan["files"],
                   size=plan["size"], todo=plan["todo"], revision=plan["revision"], sha=plan["sha"], upstream=plan["upstream"],
                   model=plan["model"], sizes=plan["sizes"])
@@ -263,6 +261,12 @@ class Downloads:
         log.log(20 if state in ("done", "paused", "cancelled") else 30, "download %s: %s%s", job.id, state,
                 f": {detail}" if detail else "")
 
+    def _conflict(self, repo: str, files: list[str], skip: Job | None = None) -> None:
+        """Refuse a second unfinished job for the same files: a router job's cancel would remove the other's."""
+        for j in self.jobs.values():
+            if j is not skip and j.state in ACTIVE + ("paused",) and j.repo == repo and set(j.files) & set(files):
+                raise DownloadError(409, f"download {j.id} already has these files ({j.state})")
+
     async def action(self, job_id: str, action: str) -> Job:
         job = self.get(job_id)
         if action == "cancel":
@@ -284,6 +288,7 @@ class Downloads:
         elif action == "resume":
             if job.state not in ("paused", "failed", "cancelled"):
                 raise DownloadError(409, f"download {job.id} is {job.state}")
+            self._conflict(job.repo, job.files, skip=job)
             self._run(job)
         else:
             raise DownloadError(404, f"unknown action {action!r}; use cancel, pause or resume")
