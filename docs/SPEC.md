@@ -405,7 +405,7 @@ names); the page also lists the decision repos the gateway knows (the router GGU
 A download job fetches chosen files of one Hub repo; what may be fetched is checked against the repo's file list
 from `model_info`. The whole job uses the commit `main` pointed to when it was planned: cache checks look in that
 snapshot (not through a local `refs/main` that may name an older one), every file is fetched at it, and once all
-are in, `refs/main` is pointed at it so the config's `hf://org/name` references find the download. There are two ways, and the gateway
+are in (fetched now or already cached), `refs/main` is pointed at it so the config's `hf://org/name` references find the download. There are two ways, and the gateway
 re-implements neither:
 
 - `via: router`, for one GGUF quant and an upstream with `kind: llama-router` that a model uses. The gateway calls

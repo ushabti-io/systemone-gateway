@@ -22,11 +22,13 @@ def emit(**kw) -> None:
     print(json.dumps(kw), flush=True)
 
 
-def point_main(repo: str, commit: str) -> None:
+def point_main(repo: str, commit: str, root: Path | None = None) -> None:
     """Point refs/main at the commit just fetched, as a download by branch would: the job fetched every file at
     one commit (so none mixes snapshots), and `hf://org/name` references in the config resolve through refs/main."""
-    from huggingface_hub import constants
-    refs = Path(constants.HF_HUB_CACHE) / ("models--" + repo.replace("/", "--")) / "refs"
+    if root is None:
+        from huggingface_hub import constants
+        root = Path(constants.HF_HUB_CACHE)
+    refs = root / ("models--" + repo.replace("/", "--")) / "refs"
     refs.mkdir(parents=True, exist_ok=True)
     tmp = refs / ".main.systemone-gateway"
     tmp.write_text(commit)

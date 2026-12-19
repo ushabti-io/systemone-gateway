@@ -154,6 +154,19 @@ async def test_hf_download_progress_and_done(setup):
         assert job_id == "1"
 
 
+async def test_cache_only_job_still_points_refs_main(setup):
+    app = app_for()
+    async with Client(app) as c:
+        r = await post(c, "/admin/api/downloads", {"repo": REPO, "files": ["config.json"], "confirm": True})
+        await wait_state(app, r.json()["download"]["id"], {"done"})
+        main = setup / "hub" / f"models--{REPO.replace('/', '--')}" / "refs" / "main"
+        main.write_text("b" * 40)                        # e.g. a pinned download, or an older snapshot
+        r = await post(c, "/admin/api/downloads", {"repo": REPO, "files": ["config.json"], "confirm": True})
+        j = await wait_state(app, r.json()["download"]["id"], {"done"})
+        assert j.files_done == ["config.json"]
+        assert main.read_text() == SHA                   # nothing fetched, but hf://org/name now resolves to it
+
+
 async def test_hf_download_error_is_reported(setup):
     app = app_for()
     async with Client(app) as c:

@@ -322,7 +322,10 @@ class Downloads:
         base = job.todo - sum(sizes.get(f, 0) for f in todo)  # bytes fetched by an earlier run of this job
         job.done = max(0, base)
         job.files_done = [f for f in job.files if f not in todo]
-        if not todo:
+        if not todo:                                         # all in the cache: still point refs/main at it
+            if re.fullmatch(r"[0-9a-f]{40}", job.revision or ""):
+                from .fetch import point_main
+                await asyncio.to_thread(point_main, job.repo, job.revision, hf_root())
             job.done = job.todo
             return self._end(job, "done")
         blobs = hf_root() / ("models--" + job.repo.replace("/", "--")) / "blobs"
