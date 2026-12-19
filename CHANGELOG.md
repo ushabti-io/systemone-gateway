@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Hugging Face browser (#19): the Hugging Face page searches the Hub (format filter, decision models only) and
+  shows a repo's license, files, weight sets with a memory fit estimate, and its model card rendered with raw HTML
+  off. `GET /admin/api/hf/search` and `/admin/api/hf/models/{org}/{name}`. Only `HF_TOKEN` from the environment is
+  used, and only by the gateway (SPEC 3.7). Adds the `markdown-it-py` dependency.
 - Local model inventory (#18): an On disk page and `GET /admin/api/inventory` list the repos in the Hugging Face
   cache and `~/.lmstudio/models` with format, size, revisions, unfinished downloads and the configured models that
   use each, and flag configured models whose weights are missing with the `hf download` command. Delete (after a
