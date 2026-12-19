@@ -265,6 +265,29 @@ def install(app: FastAPI, cfg: Config, api_key: str | None) -> None:
         except hub.HubError as e:
             return JSONResponse({"detail": e.detail}, e.status)
 
+    from .downloads import DownloadError, Downloads
+    app.state.downloads = Downloads(app)
+
+    @api.get("/downloads")
+    async def downloads_list():
+        """Download jobs, newest first (SPEC 3.8). In memory: they survive a page reload, not a restart."""
+        return {"downloads": app.state.downloads.rows()}
+
+    @api.post("/downloads")
+    async def downloads_start(request: Request):
+        """{"repo", "files": [...], "via": "hf" | "router", "upstream"?, "confirm": true}. Without confirm: the
+        plan (sizes, free space) and nothing starts. 507 when free space is short."""
+        status, body = await start_download(app, await _json_or_form(request))
+        return JSONResponse(body, status)
+
+    @api.post("/downloads/{job_id}/{action}")
+    async def downloads_action(job_id: str, action: str):
+        """cancel, pause (router downloads only) or resume a download."""
+        try:
+            return (await app.state.downloads.action(job_id, action)).public()
+        except DownloadError as e:
+            return JSONResponse({"detail": e.detail}, e.status)
+
     @api.get("/requests")
     async def requests(model: str | None = None, limit: int = Query(100, ge=1, le=500)):
         """Recent /v1/systemone requests (newest first, in memory) and a per-model latency and error summary."""
@@ -379,6 +402,22 @@ async def delete_weights(data: dict) -> tuple[int, dict]:
     if result["deleted"]:
         log.info("admin: deleted %s from %s (%s, %d bytes)", repo, root, result["path"], result["size"])
     return 200, result
+
+
+async def start_download(app: FastAPI, data: dict) -> tuple[int, dict]:
+    """Plan a download, or start it when `confirm` is set. Returns (HTTP status, JSON body)."""
+    from .downloads import DownloadError
+    confirm = data.get("confirm") in (True, "true", "1", "yes")
+    try:
+        if not confirm:
+            plan = await app.state.downloads.plan(data)
+            plan.pop("sizes", None)
+            return 200, {"plan": plan, "started": False}
+        job = await app.state.downloads.start(data)
+    except DownloadError as e:
+        log.warning("admin: download %s refused: %s", data.get("repo"), e.detail)
+        return e.status, {"detail": e.detail}
+    return 200, {"started": True, "download": job.public()}
 
 
 def _htmx_redirect(request: Request) -> dict:

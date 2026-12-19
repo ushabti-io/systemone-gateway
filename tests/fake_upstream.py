@@ -8,6 +8,7 @@ A state "sleep:N" waits N seconds before answering. POST /models/unload records 
 shape); GET /unloaded lists what was unloaded. POST /models/load
 records loads (400 if already loaded), GET /loaded lists them. GET /health, /models (llama-server router),
 /api/settings/systemone (Unsloth Studio) and /v1/models/status (oMLX, needs "Bearer omlx-key") report loaded models.
+POST /models, DELETE /models?model= and POST /models/unload also act on router downloads (see DOWNLOADS).
 """
 import json
 import sys
@@ -17,6 +18,10 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 UNLOADED: list[str] = []
 LOADED: list[str] = []
+# llama-server router downloads: model -> {"polls": GET /models seen, "state": downloading|incomplete|done}.
+# POST /models starts one; it is "downloading" for 3 lists of GET /models, then cached ("unloaded"). A model whose
+# name has "fail" is dropped after one list (a failed download); "slow" never finishes.
+DOWNLOADS: dict[str, dict] = {}
 
 
 class H(BaseHTTPRequestHandler):
@@ -39,7 +44,7 @@ class H(BaseHTTPRequestHandler):
         elif self.path == "/models":                          # llama-server router
             self._send(200, {"data": [{"id": "kev-latest", "status": {"value": "loaded"}},
                                       {"id": "big-one", "status": {"value": "loading"}},
-                                      {"id": "idle", "status": {"value": "unloaded"}}]})
+                                      {"id": "idle", "status": {"value": "unloaded"}}] + _downloads()})
         elif self.path == "/api/settings/systemone":          # Unsloth Studio
             self._send(200, {"enabled": True, "model": "kev-latest", "loaded_model": "kev-latest",
                              "loaded_backend": "mlx", "loaded_device": "mps", "loading_model": None, "error": None})
@@ -55,6 +60,15 @@ class H(BaseHTTPRequestHandler):
         else:
             self._send(404, {"detail": "not found"})
 
+    def do_DELETE(self):
+        from urllib.parse import parse_qs, urlsplit
+        parts = urlsplit(self.path)
+        model = (parse_qs(parts.query).get("model") or [""])[0]
+        if parts.path == "/models" and model in DOWNLOADS:
+            del DOWNLOADS[model]
+            return self._send(200, {"success": True})
+        self._send(404, {"error": {"code": 404, "message": "model not found"}})
+
     def do_POST(self):
         req = json.loads(self.rfile.read(int(self.headers["content-length"])))
         if self.path.startswith("/v1/models/") and self.path.endswith("/unload"):   # oMLX: model in the path
@@ -69,6 +83,15 @@ class H(BaseHTTPRequestHandler):
             if req["model"] in LOADED:
                 return self._send(400, {"error": {"code": 400, "message": "model is already loaded"}})
             LOADED.append(req["model"])
+            return self._send(200, {"success": True})
+        if self.path == "/models":                            # llama-server router: start a download
+            if "bad" in req.get("model", ""):
+                return self._send(400, {"error": {"code": 400, "message": "model validation failed, unable to "
+                                                  "download", "type": "invalid_request_error"}})
+            DOWNLOADS[req["model"]] = {"polls": 0, "state": "downloading"}
+            return self._send(200, {"success": True})
+        if self.path.startswith("/models/unload") and req.get("model") in DOWNLOADS:
+            DOWNLOADS[req["model"]]["state"] = "incomplete"   # paused: partial files kept
             return self._send(200, {"success": True})
         if self.path.startswith("/models/unload"):
             UNLOADED.append(req["model"])
@@ -111,6 +134,25 @@ class H(BaseHTTPRequestHandler):
         self._send(200, {"model": req["model"], "answers": answers, "upstream_saw_model": req["model"],
                          "upstream_saw_auth": self.headers.get("authorization"),
                          "usage": {"input_tokens": 1, "output_tokens": 1}, "latency_ms": 1.0})
+
+
+def _downloads() -> list[dict]:
+    out = []
+    for model, d in list(DOWNLOADS.items()):
+        if d["state"] == "downloading":
+            d["polls"] += 1
+            if "fail" in model and d["polls"] > 1:
+                del DOWNLOADS[model]
+                continue
+            if d["polls"] > 3 and "slow" not in model:
+                d["state"] = "done"
+        if d["state"] == "downloading":
+            done = min(d["polls"], 3) * 100
+            out.append({"id": model, "status": {"value": "downloading", "progress": {
+                f"https://huggingface.co/{model}.gguf": {"done": done, "total": 400}}}})
+        else:
+            out.append({"id": model, "status": {"value": "unloaded" if d["state"] == "done" else "incomplete"}})
+    return out
 
 
 if __name__ == "__main__":
