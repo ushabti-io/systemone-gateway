@@ -58,6 +58,8 @@ def mount(app: FastAPI, cfg: Config, guard) -> None:
                 extra = {"info": gateway_info(cfg, guard), "models": cfg.models}
                 if template == "logs.html":
                     extra.update(_logs_context(request))
+                if template == "config.html":
+                    extra.update(await _config_context(request))
                 if template == "hf.html":
                     from .. import hub
                     extra.update(known=hub.known_repos(app.state.cfg), hf_token=bool(hub.token()),
@@ -68,6 +70,19 @@ def mount(app: FastAPI, cfg: Config, guard) -> None:
 
     for path, title, template in PAGES:
         page(path, title, template)
+
+    async def _config_context(request: Request) -> dict:
+        from .. import configedit
+        try:
+            view, error = await asyncio.to_thread(configedit.read, app), None
+        except configedit.EditError as e:
+            view, error = None, e.detail
+        q = request.query_params
+        files = [f for f in q.getlist("file") if f]
+        return {"view": view, "view_error": error, "running": app.state.cfg,
+                "suggest": configedit.suggest(app.state.cfg, q.get("repo", ""), files, q.get("via", ""),
+                                          q.get("upstream", "")),
+                "backends": sorted(_backend_kinds())}
 
     def _logs_context(request: Request) -> dict:
         files = logview.list_logs(cfg.server.log_dir)
@@ -142,6 +157,30 @@ def mount(app: FastAPI, cfg: Config, guard) -> None:
             return templates.TemplateResponse(request, "action_result.html", {
                 "ok": False, "verb": "Check", "target": name or "all models", "text": body["detail"]})
         resp = templates.TemplateResponse(request, "check_results.html", body)
+        resp.headers["HX-Trigger"] = "status-changed"
+        return resp
+
+    @app.post("/ui/actions/config/models", response_class=HTMLResponse, include_in_schema=False)
+    async def ui_config_add(request: Request):
+        """The Config page's Add model form (SPEC 3.9). The guard has already checked the POST."""
+        from .. import configedit
+        from ..admin import _json_or_form
+        data = await _json_or_form(request)
+        name = data.get("name", "")
+        try:
+            r = await configedit.add(app, data)
+        except configedit.EditError as e:
+            ok, text = False, e.detail
+        else:
+            ok = "reload_error" not in r
+            kept = f" (previous file kept as {Path(r['backup']).name})" if r.get("backup") else ""
+            text = f"saved to {r['path']}{kept}; " + (
+                f"reload failed: {r['reload_error']}" if not ok else
+                _reload_text(r["reload"]) if "reload" in r else "not reloaded")
+            if r.get("preset"):
+                text += ". " + r["preset"]
+        resp = templates.TemplateResponse(request, "action_result.html", {
+            "ok": ok, "verb": "Add model", "target": name, "text": text})
         resp.headers["HX-Trigger"] = "status-changed"
         return resp
 
@@ -266,6 +305,11 @@ def _size(n: int) -> str:
 
 
 templates.env.filters["size"] = _size
+
+
+def _backend_kinds():
+    from ..backends import KINDS
+    return KINDS
 
 
 def _reload_text(r: dict) -> str:

@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Config editor (#21): the Config page shows `models.yaml` as written and the running models and upstreams, and an
+  Add model form saves a new model into the file with its comments kept, keeps the previous file as
+  `models.yaml.bak`, and reloads it, so the model answers without a restart. Finished downloads and unused repos
+  on the On disk page link to the form, prefilled. `GET /admin/api/config` and `POST /admin/api/config/models`.
+  Only model fields can be set; secret-looking values are refused and redacted (SPEC 3.9). Adds the `ruamel.yaml`
+  dependency.
 - Downloads with progress (#20): Download buttons on the Hugging Face page and a Downloads page with progress,
   cancel, pause and resume; `GET /admin/api/downloads`, `POST /admin/api/downloads` (without `confirm` it only
   plans: sizes, files already cached, free space). A GGUF can go through a `llama-router` upstream, which downloads

@@ -10,7 +10,7 @@
       <td>{{ j.upstream if j.via == "router" else "huggingface_hub" }}</td>
       <td class="{{ 'ok' if j.state == 'done' else ('warn' if j.state == 'failed' else '') }}">{{ j.state }}{% if j.detail %}: {{ j.detail }}{% endif %}</td>
       <td><progress max="1" value="{{ j.progress }}"></progress> {{ j.done | size }} of {{ j.todo | size }}</td>
-      <td>{% for a in actions(j) %}<button hx-post="/ui/actions/downloads/{{ j.id }}/{{ a }}" hx-target="#action-result"
+      <td>{% if j.state == "done" %}<a href="/ui/config?{{ {"repo": j.repo, "via": j.via, "file": j.files[0], "upstream": j.upstream or ""} | urlencode }}">Add to config</a> {% endif %}{% for a in actions(j) %}<button hx-post="/ui/actions/downloads/{{ j.id }}/{{ a }}" hx-target="#action-result"
             hx-disabled-elt="this">{{ a | capitalize }}</button> {% endfor %}</td></tr>
   {% endfor %}
   </tbody>

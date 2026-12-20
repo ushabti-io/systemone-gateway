@@ -24,7 +24,7 @@
       <td title="{{ r.path }}">{{ r.repo }}</td><td>{{ r.root }}</td><td>{{ r.format }}</td><td>{{ r.size | size }}</td>
       <td>{{ r.revisions | length }}</td><td>{{ r.used_by | join(", ") }}</td>
       <td class="{{ 'warn' if r.incomplete else '' }}">{{ r.incomplete or "complete" }}</td>
-      <td><button hx-post="/ui/actions/inventory/delete" hx-target="#action-result" hx-disabled-elt="this"
+      <td>{% if not r.used_by %}<a href="/ui/config?{{ {"repo": r.repo} | urlencode }}">Add to config</a> {% endif %}<button hx-post="/ui/actions/inventory/delete" hx-target="#action-result" hx-disabled-elt="this"
                   hx-vals='{{ {"root": r.root, "repo": r.repo} | tojson }}'
                   hx-confirm="Delete {{ r.repo }} ({{ r.size | size }}) from {{ r.root }}?{% if r.used_by %} Used by {{ r.used_by | join(', ') }}.{% endif %} This cannot be undone.">Delete</button></td>
     </tr>

@@ -77,6 +77,11 @@ covers every route under those paths; the first four rules below are enforced an
   form, but a `/ui` POST is refused with 401 before it reaches a handler.
 - **Process actions (#15):** load, unload, start and stop act only on models and upstreams named in the config; the
   request names a target, never a command. Commands still come only from `launch` blocks in the local config.
+- **Config editor (#21):** the dashboard can add a model to `models.yaml`, but a request sets only a model's
+  `backend`, `upstream`, `upstream_model`, `large`, `license` and `description`; any other field is refused, and the
+  file is never replaced by text from a request. Upstreams, `launch` commands and runtimes still come only from the
+  file as its owner wrote it. Values that look like a secret are refused when saving and redacted when the file is
+  shown. The write is atomic and the previous file is kept as `models.yaml.bak`.
 - **Off on non-loopback binds** unless `SYSTEMONE_GATEWAY_API_KEY` is set; when it is set, admin calls need the key
   or a session from logging in with it.
 - **No secrets in responses:** the admin API may report which `token_env` variables are set, never their values.

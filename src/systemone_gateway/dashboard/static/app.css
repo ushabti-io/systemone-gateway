@@ -63,3 +63,5 @@ select { font: inherit; padding: 0.3rem; border: 1px solid var(--line); border-r
 .result.ok { border-color: #1a7f37; }
 .result.warn { border-color: #b3261e; }
 form.inline { display: inline; margin: 0; }
+form.stack label { display: block; margin: 0.35rem 0; }
+pre.yaml { overflow: auto; max-height: 40rem; padding: 0.6rem; border: 1px solid var(--line); border-radius: 4px; }
