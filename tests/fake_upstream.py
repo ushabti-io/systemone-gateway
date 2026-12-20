@@ -8,6 +8,7 @@ A state "sleep:N" waits N seconds before answering. POST /models/unload records 
 shape); GET /unloaded lists what was unloaded. POST /models/load
 records loads (400 if already loaded), GET /loaded lists them. GET /health, /models (llama-server router),
 /api/settings/systemone (Unsloth Studio) and /v1/models/status (oMLX, needs "Bearer omlx-key") report loaded models.
+POST /models, DELETE /models?model= and POST /models/unload also act on router downloads (see DOWNLOADS).
 """
 import json
 import sys
@@ -17,6 +18,11 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 UNLOADED: list[str] = []
 LOADED: list[str] = []
+# llama-server router downloads: model -> {"polls": GET /models seen, "state": downloading|incomplete|done}.
+# POST /models starts one; it is "downloading" for 3 lists of GET /models, then cached ("unloaded"). As in
+# llama-server 1.2.0, GET /models gives no byte counts; GET /models/sse sends them as download_progress events. A model whose
+# name has "fail" is dropped after one list (a failed download); "slow" never finishes.
+DOWNLOADS: dict[str, dict] = {}
 
 
 class H(BaseHTTPRequestHandler):
@@ -39,7 +45,7 @@ class H(BaseHTTPRequestHandler):
         elif self.path == "/models":                          # llama-server router
             self._send(200, {"data": [{"id": "kev-latest", "status": {"value": "loaded"}},
                                       {"id": "big-one", "status": {"value": "loading"}},
-                                      {"id": "idle", "status": {"value": "unloaded"}}]})
+                                      {"id": "idle", "status": {"value": "unloaded"}}] + _downloads()})
         elif self.path == "/api/settings/systemone":          # Unsloth Studio
             self._send(200, {"enabled": True, "model": "kev-latest", "loaded_model": "kev-latest",
                              "loaded_backend": "mlx", "loaded_device": "mps", "loading_model": None, "error": None})
@@ -48,12 +54,37 @@ class H(BaseHTTPRequestHandler):
                 return self._send(401, {"detail": "API key required"})
             self._send(200, {"models": [{"id": "kev-latest", "loaded": True, "is_loading": False, "pinned": True},
                                         {"id": "cold", "loaded": False, "is_loading": False}]})
+        elif self.path == "/models/sse":                      # llama-server router events (1.2.0 shape)
+            self.send_response(200)
+            self.send_header("content-type", "text/event-stream")
+            self.end_headers()
+            try:
+                while True:
+                    for model, d in list(DOWNLOADS.items()):
+                        if d["state"] == "downloading":
+                            ev = {"model": model, "event": "download_progress", "data": {"progress": {
+                                f"https://huggingface.co/{model}.gguf": {"done": min(d["polls"], 3) * 100,
+                                                                         "total": 400}}}}
+                            self.wfile.write(f"data: {json.dumps(ev)}\n\n".encode())
+                    self.wfile.flush()
+                    time.sleep(0.05)
+            except (BrokenPipeError, ConnectionResetError):
+                return
         elif self.path == "/unloaded":
             self._send(200, {"unloaded": UNLOADED})
         elif self.path == "/loaded":
             self._send(200, {"loaded": LOADED})
         else:
             self._send(404, {"detail": "not found"})
+
+    def do_DELETE(self):
+        from urllib.parse import parse_qs, urlsplit
+        parts = urlsplit(self.path)
+        model = (parse_qs(parts.query).get("model") or [""])[0]
+        if parts.path == "/models" and model in DOWNLOADS:
+            del DOWNLOADS[model]
+            return self._send(200, {"success": True})
+        self._send(404, {"error": {"code": 404, "message": "model not found"}})
 
     def do_POST(self):
         req = json.loads(self.rfile.read(int(self.headers["content-length"])))
@@ -69,6 +100,15 @@ class H(BaseHTTPRequestHandler):
             if req["model"] in LOADED:
                 return self._send(400, {"error": {"code": 400, "message": "model is already loaded"}})
             LOADED.append(req["model"])
+            return self._send(200, {"success": True})
+        if self.path == "/models":                            # llama-server router: start a download
+            if "bad" in req.get("model", ""):
+                return self._send(400, {"error": {"code": 400, "message": "model validation failed, unable to "
+                                                  "download", "type": "invalid_request_error"}})
+            DOWNLOADS[req["model"]] = {"polls": 0, "state": "downloading"}
+            return self._send(200, {"success": True})
+        if self.path.startswith("/models/unload") and req.get("model") in DOWNLOADS:
+            DOWNLOADS[req["model"]]["state"] = "incomplete"   # paused: partial files kept
             return self._send(200, {"success": True})
         if self.path.startswith("/models/unload"):
             UNLOADED.append(req["model"])
@@ -111,6 +151,23 @@ class H(BaseHTTPRequestHandler):
         self._send(200, {"model": req["model"], "answers": answers, "upstream_saw_model": req["model"],
                          "upstream_saw_auth": self.headers.get("authorization"),
                          "usage": {"input_tokens": 1, "output_tokens": 1}, "latency_ms": 1.0})
+
+
+def _downloads() -> list[dict]:
+    out = []
+    for model, d in list(DOWNLOADS.items()):
+        if d["state"] == "downloading":
+            d["polls"] += 1
+            if "fail" in model and d["polls"] > 1:
+                del DOWNLOADS[model]
+                continue
+            if d["polls"] > 3 and "slow" not in model:
+                d["state"] = "done"
+        if d["state"] == "downloading":
+            out.append({"id": model, "status": {"value": "downloading", "args": []}})   # no numbers: see /models/sse
+        else:
+            out.append({"id": model, "status": {"value": "unloaded" if d["state"] == "done" else "incomplete"}})
+    return out
 
 
 if __name__ == "__main__":

@@ -24,6 +24,9 @@ OVERHEAD = 1.15                      # KV cache and runtime buffers on top of th
 # The Hub tag decision model repos carry (ggml-org/Kev-4B-GGUF, jaredpalmer/kev-4b and Cloudflare/clef all have it;
 # only Clef also has `systemone`), checked 2026-12-19. `search` matches repo names only, so this is a tag filter.
 DECISION_TAG = "decision-model"
+# Files that come with safetensors weights. `.py` covers runtimes that load code from the snapshot (the KnowLine
+# runtimes and `wrap` modules); downloading a file does not run it.
+SUPPORT_EXT = (".json", ".txt", ".model", ".tiktoken", ".jinja", ".py")
 
 
 class HubError(Exception):
@@ -110,7 +113,8 @@ def fit(size: int, memory: int | None) -> dict:
 
 def weight_sets(files: list[dict]) -> list[dict]:
     """What would be downloaded to run the repo: each GGUF on its own (one quant, split parts together), or all
-    safetensors together. Each set: {"name", "format", "size", "files"}."""
+    safetensors together with the config and tokenizer files they need. Each set: {"name", "format", "size",
+    "files", "support"}; `size` counts both lists."""
     sets: dict[str, dict] = {}
     for f in files:
         p = f["path"]
@@ -124,6 +128,14 @@ def weight_sets(files: list[dict]) -> list[dict]:
             continue
         s["size"] += f["size"] or 0
         s["files"].append(p)
+    # safetensors weights do not load on their own: config, tokenizer and the like come with them (a GGUF holds
+    # all of that inside the file).
+    if "safetensors" in sets:
+        st = sets["safetensors"]
+        st["support"] = [f["path"] for f in files if f["path"].lower().endswith(SUPPORT_EXT)]
+        st["size"] += sum(f["size"] or 0 for f in files if f["path"] in st["support"])
+    for s in sets.values():
+        s.setdefault("support", [])
     return sorted(sets.values(), key=lambda s: (s["format"], s["size"]))
 
 

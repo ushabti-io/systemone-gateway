@@ -280,8 +280,12 @@ Every response from these routes carries `X-Frame-Options: DENY`, a CSP with `fr
 | `POST /admin/api/inventory/delete` | `{"root": "hf" \| "lmstudio", "repo": "org/name", "confirm": true}` deletes one repo the scan found; without `confirm` it only answers what would be deleted. 404 not found by the scan; 403 not a real folder directly under its root |
 | `GET /ui/partials/inventory`, `POST /ui/actions/inventory/delete` | The On disk page's tables and Delete button (the browser asks for confirmation first) |
 | `GET /admin/api/hf/search` | Search the Hugging Face Hub (3.7): `q`, `format` (`gguf`, `mlx`, `safetensors`), `decision` (only repos with the Hub tag `decision-model`), `limit` up to 100. 200 with `results` (id, formats, license, downloads, likes, gated) and `token` (whether `HF_TOKEN` is set, never its value); 422 unknown format; 502 the Hub could not be reached |
-| `GET /admin/api/hf/models/{org}/{name}` | One Hub repo: license, gated, private, files with sizes, weight sets (each GGUF quant with its split parts, or all `.safetensors`) with a memory fit estimate, and the model card as sanitized HTML (`card=false` skips it). 403 gated without access; 404 not found or private; 422 not `org/name` as the Hub client accepts it |
+| `GET /admin/api/hf/models/{org}/{name}` | One Hub repo: license, gated, private, files with sizes, weight sets (each GGUF quant with its split parts, or all `.safetensors` with the config, tokenizer and `.py` files they need) with a memory fit estimate, and the model card as sanitized HTML (`card=false` skips it). 403 gated without access; 404 not found or private; 422 not `org/name` as the Hub client accepts it |
 | `GET /ui/partials/hf/search`, `GET /ui/partials/hf/model` | The Hugging Face page's results and model view |
+| `GET /admin/api/downloads` | Download jobs, newest first (3.8): id, repo, files, `via` (`hf` or `router`), upstream and router model, state (`queued`, `running`, `paused`, `done`, `failed`, `cancelled`), bytes `todo` and `done`, `progress`, the files finished, and an error `detail`. In memory, cleared on restart |
+| `POST /admin/api/downloads` | `{"repo": "org/name", "files": [...], "via": "hf" \| "router", "upstream": key, "confirm": true}`. Without `confirm`: the plan (size, bytes still to fetch, files already cached, free space, whether it is enough) and nothing starts. 200 with the job; 422 a file not in the repo, or a router download that is not one GGUF quant or names no `llama-router` upstream; 404/403 repo not found or gated; 409 another unfinished job has these files; 507 not enough free disk space |
+| `POST /admin/api/downloads/{id}/{cancel,pause,resume}` | Cancel a job (files already finished stay); pause (router jobs only, partial files kept by the router); resume a paused, failed or cancelled job. 409 when the job's state does not allow it, or (resume) another unfinished job has its files |
+| `GET /ui/partials/downloads`, `POST /ui/actions/downloads`, `POST /ui/actions/downloads/{id}/{action}` | The Downloads page's table (polled every 2 s) and buttons, and the Hugging Face page's Download buttons (the browser asks first) |
 | `POST /ui/actions/reload` | The Config page's Reload button: the same, as an HTML result |
 | `POST /admin/api/check`, `/check/{name}` | Send the canned request of `systemone-gateway check` to every model in config order, or to one, through the gateway's own `/v1/systemone` route (so it is logged and counted like any request). 200 with `results` (one object per model, as `check --json` prints it, whose `result` is `ok`, `missing`, `down`, `rejected` or `error`) and `counts` (how many of each); 404 unknown model; 409 while another check runs (one check at a time, one model at a time) |
 | `POST /ui/actions/check`, `/check/{name}` | The Models page's Check all and Check buttons: the same, as an HTML table |
@@ -292,7 +296,7 @@ Every response from these routes carries `X-Frame-Options: DENY`, a CSP with `fr
 | `GET /admin/api/logs/{name}/stream` | Server-sent events: one `data:` JSON string per line appended after connecting; follows rotation and truncation |
 | `GET /ui/partials/logs` | The Logs page's lines; re-polled every 2 s while Follow is ticked |
 | `GET /ui/partials/status` | The Overview's live tables, polled by htmx every 5 s |
-| `GET /ui`, `/ui/models`, `/ui/logs`, `/ui/hf`, `/ui/config` | Dashboard pages (Jinja2 + htmx); a sign-in form instead when a key is set and the browser has no session |
+| `GET /ui`, `/ui/models`, `/ui/logs`, `/ui/disk`, `/ui/hf`, `/ui/downloads`, `/ui/config` | Dashboard pages (Jinja2 + htmx); a sign-in form instead when a key is set and the browser has no session |
 | `GET /ui/static/*` | htmx and the stylesheet, shipped in the package (`src/systemone_gateway/dashboard/static`); nothing is loaded from other hosts |
 
 An upstream's optional `kind` (`llama-router`, `unsloth`, `omlx`) tells the status reader how to ask it what is
@@ -394,7 +398,44 @@ The memory fit is an estimate and is labelled as one: weights times 1.15 (KV cac
 against 75% of physical memory, the upper end of what macOS lets the GPU wire by default. "Decision models only"
 keeps repos with the Hub tag `decision-model` (Kev, its GGUFs and Clef carry it; the search text only matches repo
 names); the page also lists the decision repos the gateway knows (the router GGUFs in
-`presets` and the repos the config refers to, 3.6). Downloads are #20.
+`presets` and the repos the config refers to, 3.6). Each weight set has a Download button (3.8).
+
+### 3.8 Downloads
+
+A download job fetches chosen files of one Hub repo; what may be fetched is checked against the repo's file list
+from `model_info`. The whole job uses the commit `main` pointed to when it was planned: cache checks look in that
+snapshot (not through a local `refs/main` that may name an older one), every file is fetched at it, and once all
+are in (fetched now or already cached), `refs/main` is pointed at it so the config's `hf://org/name` references find the download. There are two ways, and the gateway
+re-implements neither:
+
+- `via: router`, for one GGUF quant and an upstream with `kind: llama-router` that a model uses. The gateway calls
+  llama-server's own API (llama.cpp `tools/server/README.md`, router section): `POST /models` with
+  `{"model": "org/name:TAG"}` starts it (the tag comes from the file name, such as `Q4_K_M`; the plan counts every part of that quant,
+  since the router fetches them all), `GET /models`
+  (`status.value` `downloading`) is read once a second for the state, byte progress comes from the
+  `download_progress` events on `GET /models/sse` (llama-server 1.2.0 sends no numbers in `GET /models`; a
+  `status.progress` there is read too when present), `POST /models/unload` pauses it (the router keeps the
+  partial files and lists it as `incomplete`; posting it again resumes), and `DELETE /models` cancels it. The
+  router starts first if it has a `launch` block. Unless the router's `LLAMA_CACHE` says otherwise, the file lands
+  in the Hugging Face cache (seen with llama-server 1.2.0), so files already there are not counted as to fetch.
+  When the router's `launch.env` sets `LLAMA_CACHE`, nothing is counted as cached and free space is read on that
+  folder's volume (a router started by hand is assumed to use the HF cache). A job keeps talking to the router
+  upstream it started on, so after a config reload puts another server under the same key, its cancel never
+  reaches that other server.
+- `via: hf`, for anything else. `huggingface_hub.hf_hub_download` puts each file in the Hugging Face cache, run by
+  `python -m systemone_gateway.fetch` in its own process group so the event loop never waits on it. Its command
+  line is fixed in the code plus the checked repo, revision and file names, with no shell; `HF_TOKEN` reaches it
+  through the environment only. Progress is the finished files plus the size of the partial files
+  huggingface_hub is writing. Cancel sends SIGINT to the process group (huggingface_hub then removes its partial
+  file), then SIGKILL after 10 s. Files already in the cache are skipped, so resume fetches only the rest;
+  huggingface_hub 1.x does not continue a partial file, so a file stopped halfway starts over.
+
+One job runs at a time; later ones queue. Before a job is made, free space on the target volume (the Hugging Face cache's, or the router's `LLAMA_CACHE`) must be at least the bytes
+still to fetch plus 2 GiB plus 5%, or it is refused with 507. The check runs again when a queued or resumed job
+starts, since an earlier job may have used the space. A router job keeps its slot through failed progress polls
+for 30 s; after that it asks the router to pause the download (partial files kept) and is marked failed, so
+nothing keeps downloading unseen. Jobs are kept in memory: they survive a page reload
+but not a gateway restart. On shutdown the gateway stops running fetch processes with their process group.
 
 ## 4. Target models
 

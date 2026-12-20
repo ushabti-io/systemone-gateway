@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Downloads with progress (#20): Download buttons on the Hugging Face page and a Downloads page with progress,
+  cancel, pause and resume; `GET /admin/api/downloads`, `POST /admin/api/downloads` (without `confirm` it only
+  plans: sizes, files already cached, free space). A GGUF can go through a `llama-router` upstream, which downloads
+  it with its own API; everything else goes into the Hugging Face cache through `huggingface_hub` in a separate
+  process. One job at a time; refused with 507 when free disk space is short (SPEC 3.8).
 - Run `systemone-gateway check` from the dashboard (#23): Check and Check all buttons on the Models page, and
   `POST /admin/api/check` (all models) or `/admin/api/check/{name}`. It shares `check.py`'s canned request and
   classification and sends it through the gateway's own `/v1/systemone`, one model at a time; a second check

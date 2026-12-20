@@ -1,0 +1,18 @@
+{# The Downloads page's table, polled by htmx. #}
+{% if not jobs %}<p class="note">No downloads since the gateway started.</p>
+{% else %}
+<table>
+  <thead><tr><th>#</th><th>Repo</th><th>Files</th><th>Via</th><th>State</th><th>Progress</th><th></th></tr></thead>
+  <tbody>
+  {% for j in jobs %}
+    <tr><td>{{ j.id }}</td><td>{{ j.repo }}{% if j.model %} <span class="small">({{ j.model }})</span>{% endif %}</td>
+      <td>{{ j.files | length }}{% if j.files_done %}, {{ j.files_done | length }} done{% endif %}</td>
+      <td>{{ j.upstream if j.via == "router" else "huggingface_hub" }}</td>
+      <td class="{{ 'ok' if j.state == 'done' else ('warn' if j.state == 'failed' else '') }}">{{ j.state }}{% if j.detail %}: {{ j.detail }}{% endif %}</td>
+      <td><progress max="1" value="{{ j.progress }}"></progress> {{ j.done | size }} of {{ j.todo | size }}</td>
+      <td>{% for a in actions(j) %}<button hx-post="/ui/actions/downloads/{{ j.id }}/{{ a }}" hx-target="#action-result"
+            hx-disabled-elt="this">{{ a | capitalize }}</button> {% endfor %}</td></tr>
+  {% endfor %}
+  </tbody>
+</table>
+{% endif %}

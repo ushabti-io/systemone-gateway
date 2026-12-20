@@ -15,5 +15,5 @@
 <div id="hf-model" aria-live="polite"></div>
 <p class="note">Searches huggingface.co from the gateway. {% if hf_token %}<code>HF_TOKEN</code> is set, so gated and
 private repos you have access to work.{% else %}No <code>HF_TOKEN</code> is set: public repos only.{% endif %}
-Memory fit is an estimate: weights times {{ "1.15" }} against 75% of this machine's memory. Downloads come in issue #20.</p>
+Memory fit is an estimate: weights times {{ "1.15" }} against 75% of this machine's memory. Downloads run in the gateway and are listed on the <a href="/ui/downloads">Downloads</a> page.</p>
 {% endblock %}
