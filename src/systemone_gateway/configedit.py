@@ -54,6 +54,13 @@ class EditError(Exception):
         self.status, self.detail = status, detail
 
 
+def _scalar(v: Any) -> bool:
+    """A value that can hold a secret: a non-empty string, or a number (`password: 123456` parses as an int)."""
+    if isinstance(v, bool):
+        return False
+    return (isinstance(v, str) and bool(v.strip())) or isinstance(v, (int, float))
+
+
 def _secret_key(key: Any) -> bool:
     return isinstance(key, str) and not key.lower().endswith("_env") and bool(SECRET_KEYS.search(key))
 
@@ -64,7 +71,7 @@ def secrets(data: Any, path: str = "") -> list[str]:
     if isinstance(data, dict):
         for k, v in data.items():
             p = f"{path}.{k}" if path else str(k)
-            if _secret_key(k) and isinstance(v, str) and v.strip():
+            if _secret_key(k) and _scalar(v):
                 found.append(p)
             else:
                 found += secrets(v, p)
@@ -72,9 +79,8 @@ def secrets(data: Any, path: str = "") -> list[str]:
         for i, v in enumerate(data):
             p = f"{path}[{i}]"
             prev = data[i - 1] if i else None
-            if isinstance(v, str) and (
-                    (isinstance(prev, str) and SECRET_FLAGS.match(prev) and "=" not in prev)
-                    or (SECRET_FLAGS.match(v) and "=" in v)):
+            if (_scalar(v) and isinstance(prev, str) and SECRET_FLAGS.match(prev) and "=" not in prev) or (
+                    isinstance(v, str) and SECRET_FLAGS.match(v) and "=" in v):
                 found.append(p)
             else:
                 found += secrets(v, p)
@@ -88,12 +94,12 @@ def _secret_values(data: Any) -> list[str]:
     out: list[str] = []
     if isinstance(data, dict):
         for k, v in data.items():
-            out += [v] if _secret_key(k) and isinstance(v, str) and v.strip() else _secret_values(v)
+            out += [str(v)] if _secret_key(k) and _scalar(v) else _secret_values(v)
     elif isinstance(data, list):
         for i, v in enumerate(data):
             prev = data[i - 1] if i else None
-            if isinstance(v, str) and isinstance(prev, str) and SECRET_FLAGS.match(prev) and "=" not in prev:
-                out.append(v)
+            if _scalar(v) and isinstance(prev, str) and SECRET_FLAGS.match(prev) and "=" not in prev:
+                out.append(str(v))
             elif isinstance(v, str) and SECRET_FLAGS.match(v) and "=" in v:
                 out.append(v.split("=", 1)[1])
             else:
@@ -130,13 +136,13 @@ MIN_REPLACE = 8
 def _redact_data(x: Any) -> Any:
     """A copy of parsed YAML with each secret replaced where it stands (the same places `secrets` reports)."""
     if isinstance(x, dict):
-        return {k: REDACTED if _secret_key(k) and isinstance(v, str) and v.strip() else _redact_data(v)
+        return {k: REDACTED if _secret_key(k) and _scalar(v) else _redact_data(v)
                 for k, v in x.items()}
     if isinstance(x, list):
         out = []
         for i, v in enumerate(x):
             prev = x[i - 1] if i else None
-            if isinstance(v, str) and isinstance(prev, str) and SECRET_FLAGS.match(prev) and "=" not in prev:
+            if _scalar(v) and isinstance(prev, str) and SECRET_FLAGS.match(prev) and "=" not in prev:
                 out.append(REDACTED)
             elif isinstance(v, str) and SECRET_FLAGS.match(v) and "=" in v:
                 out.append(v.split("=", 1)[0] + "=" + REDACTED)

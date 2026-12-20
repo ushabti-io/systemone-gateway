@@ -258,3 +258,17 @@ async def test_a_file_changed_during_the_save_is_not_overwritten(cfgfile, monkey
     async with Client(app) as c:
         r = await add(c, {"name": "b", "backend": "mock", "reload": False})
     assert r.status_code == 409 and cfgfile.read_text().endswith("# edited meanwhile\n")
+
+
+async def test_numeric_secrets_are_redacted_and_refused(cfgfile):
+    app = app_from(cfgfile)
+    cfgfile.write_text(FILE.replace("    kind: llama-router\n", "    kind: llama-router\n    launch:\n"
+                                    "      command: [llama-server, --api-key, 987654321]\n"
+                                    "      env: {PASSWORD: 123456789012}\n"))        # edited while running
+    async with Client(app) as c:
+        r = await c.get("/admin/api/config")
+        added = await add(c, {"name": "b", "backend": "mock"})
+    body = r.json()
+    assert set(body["secrets"]) == {"upstreams.llama.launch.command[2]", "upstreams.llama.launch.env.PASSWORD"}
+    assert "987654321" not in r.text and "123456789012" not in r.text
+    assert added.status_code == 422 and "looks like a secret" in added.json()["detail"]
