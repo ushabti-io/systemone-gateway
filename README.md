@@ -23,12 +23,13 @@ While others can run using unsloth model server:
 
 This project aims to create a unified way to server various decision models through a single endpoint.
 
-## Status (v0.1)
+## Status
 
 - One endpoint, `POST /v1/systemone` (TypeSafe System One shapes). Each request picks its model with `model`; `GET /v1/models` lists them.
 - The gateway routes to servers that already speak System One: Unsloth Studio, llama-server (router mode, native decision GGUFs), the KnowLine front end, the glide-mlx server (GLiDE 27B), kev.serve (MLX) and oMLX. It can launch them on demand.
 - `systemone_gateway.wrap` serves a model that ships inference code but no server (KnowLine-12B MLX's `knowline_mlx.py`). Through the `wrap` runtime, uv installs the MLX packages it needs. A `mock` model needs nothing.
 - Each upstream in `models.yaml` names a runtime (`unsloth`, `omlx`, `llama-router`, `knowline`, `glide`, `kev` or `wrap`), which knows how to start that server. `uv run systemone-gateway runtimes` lists them and their options. Another Python package can add its own; see [SPEC 3.1](docs/SPEC.md).
+- A web dashboard at `/ui` shows upstream health, loaded models, logs and recent requests, and loads, checks, downloads and adds models ([Dashboard](#dashboard)).
 - Design and API: [docs/SPEC.md](docs/SPEC.md). Plan and next release: [docs/ROADMAP.md](docs/ROADMAP.md); tasks are [GitHub issues](https://github.com/ushabti-io/systemone-gateway/issues).
 
 ## Quick start (Apple Silicon Mac)
@@ -75,9 +76,51 @@ To compare models on the same questions, run `systemone-gateway bench`. It asks 
 
 Set `SYSTEMONE_GATEWAY_API_KEY` to require `Authorization: Bearer <key>` on `/v1/*`.
 
-A web dashboard is in progress at <http://127.0.0.1:8700/ui> ([docs/ROADMAP.md](docs/ROADMAP.md)); so far it shows each upstream's health and what it has loaded (set `kind` on an upstream, as in `models.example.yaml`), and the configured models, and the On disk page lists the model weights in the Hugging Face cache and `~/.lmstudio/models` with the configured models that use them or miss them. The Hugging Face page searches the Hub and shows a model's card, files, license and whether it fits in memory; set `HF_TOKEN` in the gateway's environment for gated repos. From there a model's files can be downloaded, with progress on the Downloads page: GGUFs through a llama-server router if one is configured, everything else into the Hugging Face cache. The Config page adds a downloaded model to `models.yaml` (comments kept, the previous file saved as `models.yaml.bak`) and reloads it. It and its admin API at `/admin/api` only answer on localhost by default, check Host, Origin and a CSRF token, and are off when the gateway binds to another address without an API key ([SPEC 3.4](docs/SPEC.md)). With `SYSTEMONE_GATEWAY_API_KEY` set, the page asks for the key. `--no-dashboard` turns it off.
+## Dashboard
 
-After editing `models.yaml`, reload it without restarting: the Reload button on the Config page,
+The gateway serves a web dashboard at <http://127.0.0.1:8700/ui>, on the same port as the API. It is on by default
+when the gateway binds to localhost. Pages:
+
+- **Overview**: version, bind address, each upstream's health and what it has loaded right now (set `kind` on an
+  upstream, as in `models.example.yaml`), the configured models with Load and Unload, which large model is
+  resident, and the last 500 requests with per-model latency.
+- **Models**: every configured model with Load, Unload and Check (the canned request of `systemone-gateway check`).
+- **Logs**: `gateway.log` and each launched upstream's log, filtered by level, model, status or text, with Follow.
+- **On disk**: the model weights in the Hugging Face cache and `~/.lmstudio/models`, the configured models that use
+  them or miss them (with the `hf download` command), and Delete for a repo, after a confirmation.
+- **Hugging Face**: search the Hub and show a model's card, files, license and whether it fits in memory. Set
+  `HF_TOKEN` in the gateway's environment for gated repos.
+- **Downloads**: download a model's files with progress, cancel, pause and resume. GGUFs go through a llama-server
+  router if one is configured, everything else into the Hugging Face cache.
+- **Config**: `models.yaml` with secrets redacted, an Add model form (comments kept, the previous file saved as
+  `models.yaml.bak`) and a Reload button.
+
+![Overview page: upstream health, loaded models and the one-large-model state](docs/images/overview.png)
+
+![Models page: Load, Unload and Check per model](docs/images/models.png)
+
+![Config page: Reload and the Add model form](docs/images/config.png)
+
+The screenshots come from a demo config against the stub upstream in `tests/fake_upstream.py`, not real models.
+
+**Security.** The dashboard can download files, edit `models.yaml` and stop processes, so it and its admin API at
+`/admin/api` are guarded against other web pages in your own browser as well as other machines:
+
+- It only answers requests whose `Host` is localhost (or a name in `server.allowed_hosts`), which stops DNS
+  rebinding.
+- Every change (POST, PUT, PATCH, DELETE) needs a CSRF token that matches a `SameSite=Strict` cookie, and an
+  `Origin` header, when the browser sends one, must name an allowed host. The gateway sends no CORS headers.
+- With `SYSTEMONE_GATEWAY_API_KEY` set, the dashboard asks for the key once and keeps an `HttpOnly` session cookie;
+  scripts can send `Authorization: Bearer <key>` instead.
+- On a bind address other than localhost it is off unless an API key is set.
+- Tokens are never shown: pages name the environment variable and say whether it is set.
+
+The full threat model is in [SPEC 3.4](docs/SPEC.md) and [SECURITY.md](SECURITY.md).
+
+**Turning it off.** Start the gateway with `--no-dashboard`, or set `dashboard: false` under `server:` in
+`models.yaml`. The `/ui` and `/admin/api` routes then answer 404; `/v1/*` and `/healthz` are unchanged.
+
+**Reloading the config.** After editing `models.yaml`, reload it without restarting: the Reload button on the Config page,
 `kill -HUP <gateway pid>`, or `curl -X POST -H "Authorization: Bearer $SYSTEMONE_GATEWAY_API_KEY" http://127.0.0.1:8700/admin/api/reload`
 (with no API key set, use the dashboard or SIGHUP: the admin API then needs the CSRF token). A file that does not
 validate changes nothing. Upstreams you did not change keep running ([SPEC 3.5](docs/SPEC.md)).

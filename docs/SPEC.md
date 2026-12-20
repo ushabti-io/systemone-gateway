@@ -263,6 +263,9 @@ edit config and stop processes, so every request to `/ui` and `/admin/api` passe
    routes answer 404 with the reason.
 5. **No secrets out.** Responses name an upstream's `token_env` and say whether it is set, never the value.
 
+What is trusted and what is out of scope (the operator's own account and config, a public bind without a key, a
+proxy that rewrites `Host` and `Origin`) is in [SECURITY.md](../SECURITY.md#threat-model).
+
 Every response from these routes carries `X-Frame-Options: DENY`, a CSP with `frame-ancestors 'none'`, and
 `Cache-Control: no-store`.
 

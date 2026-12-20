@@ -62,10 +62,10 @@ that machine. It is not designed to be exposed to the internet or to untrusted n
   characters) can quote part of a rejected request. Upstream logs (`logs/<upstream>.log`) hold whatever those
   servers print. Review logs before sharing them.
 
-### Dashboard and admin API (0.2.0, in progress)
+### Dashboard and admin API (0.2.0)
 
-The dashboard at `/ui` and its admin API at `/admin/api/*` will change config and download models, so they are held
-to stricter rules (docs/SPEC.md 3.4, docs/ROADMAP.md). The guard is in `src/systemone_gateway/admin.py` (#12) and
+The dashboard at `/ui` and its admin API at `/admin/api/*` change config, download and delete models and stop
+processes, so they are held to stricter rules (docs/SPEC.md 3.4). The guard is in `src/systemone_gateway/admin.py` (#12) and
 covers every route under those paths; the first four rules below are enforced and tested in `tests/test_admin.py`:
 
 - **Host allow-list:** requests whose `Host` is not a loopback name, the bind host, or a configured allowed host
@@ -83,8 +83,13 @@ covers every route under those paths; the first four rules below are enforced an
 - **Request bodies stay out by default:** the recent-requests buffer (#17) keeps time, model, status, latency, id
   and error only. `server.keep_request_bodies: true` adds bodies, in memory only, readable through the admin API.
 - **Confined file access:** log reads (#16) only open files listed in `log_dir` (regular files named `*.log` or
-  `*.log.N`, no symlinks, opened with `O_NOFOLLOW`); any other name is a 404. Cache deletes (planned with #18)
-  will stay inside the scanned cache roots.
+  `*.log.N`, no symlinks, opened with `O_NOFOLLOW`); any other name is a 404. Cache deletes (#18, tested in
+  `tests/test_inventory.py`) remove only a repo folder the scan found at its place under a scanned cache root,
+  with no symlink or `..` on the way.
+- **Hub access (#19, #20), tested in `tests/test_hub.py` and `tests/test_downloads.py`:** every Hub call runs in the
+  gateway, so no token reaches the browser, and the only token used is `HF_TOKEN` from the environment. Repo ids are
+  validated, a download may only fetch files listed in the repo's file list, and model cards are rendered with raw
+  HTML off.
 - **Config editor (#21), tested in `tests/test_configedit.py`:** the dashboard can add a model to `models.yaml`, but a request sets only a model's
   `backend`, `upstream`, `upstream_model`, `large`, `license` and `description`; any other field is refused, and the
   file is never replaced by text from a request. Upstreams, `launch` commands and runtimes still come only from the
