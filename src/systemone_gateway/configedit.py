@@ -141,12 +141,19 @@ def read(app) -> dict:
     try:
         data = yaml.safe_load(raw)
     except yaml.YAMLError as e:
-        data, error = None, f"{type(e).__name__}: {e}"
-    else:
-        error = None
+        # Without a parse there is no telling which values are secrets, so show none of the file (fail closed).
+        return {"path": str(path), "raw": None, "parsed": None, "sha": digest(raw), "error": yaml_error(e),
+                "secrets": [], "redacted": True}
     shown, parsed = redact(raw, data)
-    return {"path": str(path), "raw": shown, "parsed": parsed, "sha": digest(raw), "error": error,
+    return {"path": str(path), "raw": shown, "parsed": parsed, "sha": digest(raw), "error": None,
             "secrets": secrets(data), "redacted": shown != raw}
+
+
+def yaml_error(e: Exception) -> str:
+    """Where and what a YAML error is, without the source lines PyYAML and ruamel quote (they may hold secrets)."""
+    mark = getattr(e, "problem_mark", None)
+    where = f"line {mark.line + 1}, column {mark.column + 1}: " if mark is not None else ""
+    return where + str(getattr(e, "problem", None) or type(e).__name__)
 
 
 def check(raw: str):
@@ -161,7 +168,7 @@ def check(raw: str):
     try:
         data = yaml.safe_load(raw)
     except yaml.YAMLError as e:
-        raise EditError(422, f"not valid YAML: {e}"[:2000]) from e
+        raise EditError(422, f"not valid YAML: {yaml_error(e)}") from e
     if where := secrets(data):
         raise EditError(422, "refusing to save what looks like a secret at " + ", ".join(where[:10])
                         + "; put it in an environment variable and name that variable with token_env")
@@ -186,13 +193,14 @@ def save(app, raw: str, base: str | None) -> dict:
     if old is not None and base is not None and digest(old) != base:
         raise EditError(409, f"{path.name} changed since it was read; load it again and redo the change")
     if old is not None and digest(old) == digest(raw):
-        return {"path": str(path), "backup": None, "changed": False}
+        return {"path": str(path), "backup": None, "changed": False, "sha": digest(raw)}
     mode = path.stat().st_mode & 0o777 if old is not None else 0o644
     backup = path.with_name(path.name + ".bak")
     if old is not None:
         _write(backup, old, mode)
     _write(path, raw, mode)
-    return {"path": str(path), "backup": str(backup) if old is not None else None, "changed": True}
+    return {"path": str(path), "backup": str(backup) if old is not None else None, "changed": True,
+            "sha": digest(raw)}
 
 
 def _write(path: Path, text: str, mode: int) -> None:
@@ -237,7 +245,7 @@ def add_model(raw: str, name: str, fields: dict) -> str:
     try:
         data = rt.load(raw)
     except Exception as e:                # ruamel's own error types
-        raise EditError(422, f"the file is not valid YAML, so a model cannot be added: {e}"[:2000]) from e
+        raise EditError(422, f"the file is not valid YAML, so a model cannot be added: {yaml_error(e)}") from e
     if not isinstance(data, dict):
         raise EditError(422, "the file is not a mapping with `models`")
     models = data.get("models")

@@ -148,3 +148,32 @@ async def test_no_config_file_is_409():
     async with Client(app) as c:
         assert (await c.get("/admin/api/config")).status_code == 409
         assert (await add(c, {"name": "b", "backend": "mock"})).status_code == 409
+
+
+async def test_unparsable_file_is_not_shown(cfgfile):
+    # a syntax error right after a secret: without a parse nothing can be redacted, so nothing is shown
+    app = app_from(cfgfile)
+    cfgfile.write_text(SECRET_FILE + "  broken: [\n")              # edited after the gateway started
+    async with Client(app) as c:
+        r = await c.get("/admin/api/config")
+        page = await c.get("/ui/config")
+        added = await add(c, {"name": "b", "backend": "mock"})
+    body = r.json()
+    assert body["raw"] is None and body["parsed"] is None and body["error"].startswith("line ")
+    for text in (r.text, page.text, added.text):
+        assert "sekrit-value-123" not in text and "plainvalue" not in text
+    assert added.status_code == 422 and "not valid YAML" in added.json()["detail"]
+
+
+async def test_form_gets_the_new_base_after_each_addition(cfgfile):
+    import re
+    app = app_from(cfgfile)
+    async with Client(app) as c:
+        page = (await c.get("/ui/config")).text
+        base = re.search(r'id="config-base" value="([0-9a-f]+)"', page).group(1)
+        for name in ("b", "c"):
+            r = await c.c.post("/ui/actions/config/models", data={"name": name, "backend": "mock", "base": base},
+                               headers=c.h)
+            assert "saved to" in r.text, r.text
+            base = re.search(r'id="config-base" value="([0-9a-f]+)" hx-swap-oob="true"', r.text).group(1)
+        assert base == configedit.digest(cfgfile.read_text())

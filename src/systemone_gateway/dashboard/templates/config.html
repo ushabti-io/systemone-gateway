@@ -7,7 +7,8 @@ processes. A file that does not validate changes nothing.</p>
 <div id="action-result" aria-live="polite"></div>
 
 {% if view_error %}<p class="warn">{{ view_error }}</p>{% else %}
-<p class="small">File: <code>{{ view.path }}</code>{% if view.error %} <span class="warn">(not valid YAML: {{ view.error }})</span>{% endif %}</p>
+<p class="small">File: <code>{{ view.path }}</code>{% if view.error %} <span class="warn">(not valid YAML at {{ view.error }}; fix it in an editor. The file is not shown
+until it parses, so no secret in it can be shown unredacted.)</span>{% endif %}</p>
 {% if view.secrets %}<p class="warn">The file holds what looks like a secret at {{ view.secrets | join(", ") }}. It is
 redacted below. Move it to an environment variable and name that variable with <code>token_env</code>; until then the
 dashboard will not save the file.</p>{% endif %}
@@ -17,7 +18,7 @@ dashboard will not save the file.</p>{% endif %}
 <code>{{ view.path.rsplit("/", 1)[-1] }}.bak</code>. Upstreams, launch commands and runtimes are edited in the file
 itself.</p>
 <form class="stack" hx-post="/ui/actions/config/models" hx-target="#add-result" hx-disabled-elt="find button">
-  <input type="hidden" name="base" value="{{ view.sha }}">
+  <input type="hidden" name="base" id="config-base" value="{{ view.sha }}">
   <label>Name <input name="name" required value="{{ suggest.name }}" pattern="[A-Za-z0-9][A-Za-z0-9._:/@+\-]*"></label>
   <label>Backend <select name="backend">{% for b in backends %}
     <option{% if b == suggest.backend %} selected{% endif %}>{{ b }}</option>{% endfor %}</select></label>
@@ -55,6 +56,6 @@ itself.</p>
 <p class="small">These tables show the running config. The file below is what a reload would apply.</p>
 
 <h2>models.yaml</h2>
-<pre class="yaml">{{ view.raw }}</pre>
+{% if view.raw is not none %}<pre class="yaml" id="config-raw">{{ view.raw }}</pre>{% endif %}
 {% endif %}
 {% endblock %}

@@ -166,7 +166,7 @@ def mount(app: FastAPI, cfg: Config, guard) -> None:
         from .. import configedit
         from ..admin import _json_or_form
         data = await _json_or_form(request)
-        name = data.get("name", "")
+        name, r = data.get("name", ""), None
         try:
             r = await configedit.add(app, data)
         except configedit.EditError as e:
@@ -180,7 +180,8 @@ def mount(app: FastAPI, cfg: Config, guard) -> None:
             if r.get("preset"):
                 text += ". " + r["preset"]
         resp = templates.TemplateResponse(request, "action_result.html", {
-            "ok": ok, "verb": "Add model", "target": name, "text": text})
+            "ok": ok, "verb": "Add model", "target": name, "text": text,
+            "base": r["sha"] if r else None})          # the file changed: later additions name its new sha
         resp.headers["HX-Trigger"] = "status-changed"
         return resp
 
