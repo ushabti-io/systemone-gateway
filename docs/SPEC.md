@@ -464,7 +464,9 @@ operator's editor and the Reload button (3.5).
   router started from a preset file, the response says to add a section there; `systemone_gateway.presets` writes
   one only for the decision GGUFs it knows.
 - **Shown values:** values that look like secrets are replaced by a placeholder in both views, and while the file
-  holds one the page says so and adding a model is refused until it is moved to the environment. If the redacted
+  holds one the page says so and adding a model is refused until it is moved to the environment. The raw text is
+  also scanned line by line, comments included, so a commented-out `HF_TOKEN: ...` or `--api-key ...` is redacted
+  too. If the redacted
   text does not parse back to exactly the redacted values (a secret written with quote escapes or folding), the
   text is withheld and only the parsed view is shown. A file that does
   not parse is not shown at all (secrets cannot be found without a parse), and YAML errors give only the line,

@@ -101,6 +101,7 @@ async def test_secrets_in_the_file_are_redacted_and_block_saving(cfgfile):
         assert body["redacted"] and set(body["secrets"]) == {"upstreams.llama.launch.command[2]",
                                                              "upstreams.llama.launch.env.HF_TOKEN"}
         assert body["parsed"]["upstreams"]["llama"]["launch"]["env"]["HF_TOKEN"] == configedit.REDACTED
+        assert "HF_TOKEN: " + configedit.REDACTED in body["raw"]                   # shown, with the value replaced
         page = await c.get("/ui/config")
         assert "sekrit-value-123" not in page.text and "looks like a secret" in page.text
         r = await add(c, {"name": "b", "backend": "mock"})
@@ -189,7 +190,22 @@ async def test_secret_whose_source_differs_from_its_value_withholds_raw(cfgfile,
         r = await c.get("/admin/api/config")
         page = await c.get("/ui/config")
     body = r.json()
-    assert body["raw"] is None and body["parsed"]["upstreams"]["llama"]["launch"]["env"]["API_KEY"] == configedit.REDACTED
+    # redacted in the source where the line can be read, else the text is withheld (the folded form)
+    assert body["raw"] is None or "API_KEY: " + configedit.REDACTED in body["raw"]
+    assert body["parsed"]["upstreams"]["llama"]["launch"]["env"]["API_KEY"] == configedit.REDACTED
     for word in ("zqxv", "zq\\x78v", "zq''xv", "xv-wk", "wkpart"):     # decoded value and source spellings
         assert word not in r.text.replace(str(cfgfile), "") and word not in page.text.replace(str(cfgfile), "")
-    assert "cannot be redacted reliably" in page.text
+    assert body["raw"] is not None or "cannot be redacted reliably" in page.text
+
+
+async def test_secrets_in_comments_are_redacted(cfgfile):
+    cfgfile.write_text(FILE + "# old setting, moved to the environment:\n#   HF_TOKEN: commentedvalue1\n"
+                       "# command: [llama-server, --api-key, commentedvalue2]\n# sk-" + "c" * 24 + "\n")
+    app = app_from(cfgfile)
+    async with Client(app) as c:
+        r = await c.get("/admin/api/config")
+        page = await c.get("/ui/config")
+    raw = r.json()["raw"]
+    assert raw is not None and "#   HF_TOKEN: " + configedit.REDACTED in raw
+    for text in (r.text, page.text):
+        assert "commentedvalue" not in text and "c" * 24 not in text

@@ -21,7 +21,8 @@ from typing import Any
 
 import yaml
 
-REDACTED = "<redacted: keep secrets in an environment variable>"
+# A plain YAML scalar anywhere (no ": ", "," or "#"), so redacted text still parses.
+REDACTED = "REDACTED-use-an-environment-variable"
 
 # Values that look like a credential, whatever key holds them.
 SECRET_VALUES = re.compile(
@@ -102,11 +103,31 @@ def _secret_values(data: Any) -> list[str]:
     return out
 
 
+# In the source text, comments included: `KEY: value` under a secret key, and `--api-key value` / `--token=value`.
+_KEY_LINE = re.compile(r"(?m)^(?P<lead>[ \t]*(?:#[ \t#]*)?(?:-[ \t]+)?)(?P<key>[\w.-]+)(?P<sep>[ \t]*:[ \t]*)"
+                       r"(?P<value>[^\s#{}\[\]][^\n]*?)[ \t]*(?P<rest>(?:[ \t]#.*)?)$")
+_FLAG_VALUE = re.compile(r"(?i)(?P<flag>--?(?:api[-_]?key|token|password|secret|hf[-_]token))(?P<sep>[ \t]*[=,][ \t]*|[ \t]+)"
+                         r"(?P<value>[^\s,\]\}'\"#]+)")
+
+
+def _redact_text(raw: str) -> str:
+    """Secret-looking spans in the text itself, comments included (a commented-out `HF_TOKEN: ...` still leaks)."""
+    raw = SECRET_VALUES.sub(REDACTED, raw)
+
+    def key_line(m):
+        if not _secret_key(m["key"]) or m["value"] in (REDACTED, "", "|", ">", "|-", ">-"):
+            return m.group(0)
+        return f"{m['lead']}{m['key']}{m['sep']}{REDACTED}{(' ' + m['rest'].strip()) if m['rest'] else ''}"
+    raw = _KEY_LINE.sub(key_line, raw)
+    return _FLAG_VALUE.sub(lambda m: f"{m['flag']}{m['sep']}{REDACTED}", raw)
+
+
 def redact(raw: str, data: Any) -> tuple[str, Any]:
     """`raw` and `data` with every secret-looking value replaced by REDACTED."""
     values = sorted(set(_secret_values(data)), key=len, reverse=True)
     for v in values:
         raw = raw.replace(v, REDACTED)
+    raw = _redact_text(raw)
 
     def walk(x):
         if isinstance(x, dict):
