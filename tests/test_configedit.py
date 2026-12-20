@@ -209,3 +209,52 @@ async def test_secrets_in_comments_are_redacted(cfgfile):
     assert raw is not None and "#   HF_TOKEN: " + configedit.REDACTED in raw
     for text in (r.text, page.text):
         assert "commentedvalue" not in text and "c" * 24 not in text
+
+
+async def test_short_and_empty_secrets_do_not_mangle_the_text(cfgfile):
+    cfgfile.write_text(FILE.replace("    kind: llama-router\n", "    kind: llama-router\n    launch:\n"
+                                    "      command: [llama-server, --api-key, \"\", --port, \"1\"]\n"
+                                    "      env: {PASSWORD: \"1\"}\n"))
+    app = app_from(cfgfile)
+    async with Client(app) as c:
+        body = (await c.get("/admin/api/config")).json()
+    assert body["parsed"]["upstreams"]["llama"]["launch"]["env"]["PASSWORD"] == configedit.REDACTED
+    assert body["parsed"]["upstreams"]["llama"]["base_url"] == "http://127.0.0.1:9"     # the other "1"s are kept
+    assert body["raw"] is None or ("127.0.0.1:9" in body["raw"] and len(body["raw"]) < 2 * len(cfgfile.read_text()))
+
+
+async def test_unreadable_files_are_errors_not_500(cfgfile):
+    app = app_from(cfgfile)
+    async with Client(app) as c:
+        cfgfile.write_bytes(b"models:\n  a: {backend: mock, description: \"\xff\xfe\"}\n")
+        assert (await c.get("/admin/api/config")).status_code == 422
+        assert (await add(c, {"name": "b", "backend": "mock"})).status_code == 422
+        assert (await c.get("/ui/config")).status_code == 200
+        cfgfile.write_text("#" * (configedit.MAX_RAW + 1))
+        assert (await c.get("/admin/api/config")).status_code == 413
+        cfgfile.unlink()
+        assert (await c.get("/admin/api/config")).status_code == 404
+        assert (await add(c, {"name": "b", "backend": "mock"})).status_code == 404
+
+
+def test_router_prefill_only_for_router_downloads(cfgfile):
+    from systemone_gateway.config import load
+    cfg = load(cfgfile)
+    hf = configedit.suggest(cfg, "ggml-org/Kev-4B-GGUF", ["Kev-4B-Q8_0.gguf"], "hf")
+    assert hf["name"] == "kev-4b-q8_0" and hf["upstream"] == "" and hf["upstream_model"] == ""
+    rt = configedit.suggest(cfg, "ggml-org/Kev-4B-GGUF", ["Kev-4B-Q8_0.gguf"], "router", "llama")
+    assert rt["upstream"] == "llama" and rt["upstream_model"] == "ggml-org/Kev-4B-GGUF:Q8_0"
+
+
+async def test_a_file_changed_during_the_save_is_not_overwritten(cfgfile, monkeypatch):
+    app = app_from(cfgfile)
+    real = configedit._write
+
+    def edit_then_write(path, text, mode):
+        real(path, text, mode)
+        if path.name.endswith(".bak"):                     # an editor saves right after the backup is written
+            cfgfile.write_text(FILE + "# edited meanwhile\n")
+    monkeypatch.setattr(configedit, "_write", edit_then_write)
+    async with Client(app) as c:
+        r = await add(c, {"name": "b", "backend": "mock", "reload": False})
+    assert r.status_code == 409 and cfgfile.read_text().endswith("# edited meanwhile\n")

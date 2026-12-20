@@ -11,11 +11,11 @@
   file or the new one and never half of it. The previous file is kept as `models.yaml.bak`.
 - Adding a model edits the file with ruamel.yaml in round-trip mode, which keeps comments, key order and quoting.
 """
-import copy
 import hashlib
 import io
 import os
 import re
+import tempfile
 from pathlib import Path
 from typing import Any
 
@@ -122,23 +122,37 @@ def _redact_text(raw: str) -> str:
     return _FLAG_VALUE.sub(lambda m: f"{m['flag']}{m['sep']}{REDACTED}", raw)
 
 
+# Shorter values are not replaced as substrings of the text (`password: 1` would hit every "1" in the file); the
+# line and flag patterns redact them where they stand, and the round-trip check withholds the text if one is left.
+MIN_REPLACE = 8
+
+
+def _redact_data(x: Any) -> Any:
+    """A copy of parsed YAML with each secret replaced where it stands (the same places `secrets` reports)."""
+    if isinstance(x, dict):
+        return {k: REDACTED if _secret_key(k) and isinstance(v, str) and v.strip() else _redact_data(v)
+                for k, v in x.items()}
+    if isinstance(x, list):
+        out = []
+        for i, v in enumerate(x):
+            prev = x[i - 1] if i else None
+            if isinstance(v, str) and isinstance(prev, str) and SECRET_FLAGS.match(prev) and "=" not in prev:
+                out.append(REDACTED)
+            elif isinstance(v, str) and SECRET_FLAGS.match(v) and "=" in v:
+                out.append(v.split("=", 1)[0] + "=" + REDACTED)
+            else:
+                out.append(_redact_data(v))
+        return out
+    if isinstance(x, str):
+        return SECRET_VALUES.sub(REDACTED, x)
+    return x
+
+
 def redact(raw: str, data: Any) -> tuple[str, Any]:
     """`raw` and `data` with every secret-looking value replaced by REDACTED."""
-    values = sorted(set(_secret_values(data)), key=len, reverse=True)
-    for v in values:
+    for v in sorted({v for v in _secret_values(data) if len(v.strip()) >= MIN_REPLACE}, key=len, reverse=True):
         raw = raw.replace(v, REDACTED)
-    raw = _redact_text(raw)
-
-    def walk(x):
-        if isinstance(x, dict):
-            return {k: walk(v) for k, v in x.items()}
-        if isinstance(x, list):
-            return [walk(v) for v in x]
-        if isinstance(x, str):
-            for v in values:
-                x = x.replace(v, REDACTED)
-        return x
-    return raw, walk(copy.deepcopy(data))
+    return _redact_text(raw), _redact_data(data)
 
 
 def digest(raw: str) -> str:
@@ -152,13 +166,26 @@ def _path(app) -> Path:
     return Path(path).resolve()          # a symlinked models.yaml: edit the file it points to, keep the link
 
 
+def _read(path: Path, missing_ok: bool = False) -> str | None:
+    """The file's text (UTF-8, at most MAX_RAW bytes), as an EditError when it cannot be read."""
+    try:
+        if path.stat().st_size > MAX_RAW:
+            raise EditError(413, f"{path.name} is over {MAX_RAW} bytes; edit it in an editor")
+        return path.read_text(encoding="utf-8")
+    except FileNotFoundError as e:
+        if missing_ok:
+            return None
+        raise EditError(404, f"{path.name}: not found") from e
+    except UnicodeDecodeError as e:
+        raise EditError(422, f"{path.name} is not UTF-8 text") from e
+    except OSError as e:
+        raise EditError(404, f"{path.name}: {e.strerror or type(e).__name__}") from e
+
+
 def read(app) -> dict:
     """The config file as written and as parsed, secrets redacted. `sha` is what a save must name as `base`."""
     path = _path(app)
-    try:
-        raw = path.read_text()
-    except OSError as e:
-        raise EditError(404, f"{path.name}: {e.strerror or e}") from e
+    raw = _read(path)
     try:
         data = yaml.safe_load(raw)
     except yaml.YAMLError as e:
@@ -217,34 +244,51 @@ def check(raw: str):
 def save(app, raw: str, base: str | None) -> dict:
     """Check `raw`, then replace the file with it, keeping the old one as `<name>.bak`. `base` is the `sha` the
     caller read; a file changed since then is not overwritten (409)."""
-    check(raw)
+    cfg = check(raw)
     path = _path(app)
-    try:
-        old = path.read_text()
-    except FileNotFoundError:
-        old = None
+    old = _read(path, missing_ok=True)
     if old is not None and base is not None and digest(old) != base:
         raise EditError(409, f"{path.name} changed since it was read; load it again and redo the change")
     if old is not None and digest(old) == digest(raw):
-        return {"path": str(path), "backup": None, "changed": False, "sha": digest(raw)}
-    mode = path.stat().st_mode & 0o777 if old is not None else 0o644
+        return {"path": str(path), "backup": None, "changed": False, "sha": digest(raw), "cfg": cfg}
+    try:
+        mode = path.stat().st_mode & 0o777 if old is not None else 0o644
+    except OSError:
+        mode = 0o644
     backup = path.with_name(path.name + ".bak")
     if old is not None:
         _write(backup, old, mode)
+    # Last look before the rename: an editor may have saved since `old` was read. This narrows the window to the
+    # rename itself; it cannot close it, since an editor takes no lock the gateway could share.
+    if _read(path, missing_ok=True) != old:
+        raise EditError(409, f"{path.name} changed while saving; load it again and redo the change")
     _write(path, raw, mode)
     return {"path": str(path), "backup": str(backup) if old is not None else None, "changed": True,
-            "sha": digest(raw)}
+            "sha": digest(raw), "cfg": cfg}
 
 
 def _write(path: Path, text: str, mode: int) -> None:
-    tmp = path.with_name(f".{path.name}.{os.getpid()}.tmp")
+    """Write `text` to `path` atomically: a new temp file (mkstemp: O_EXCL, an unpredictable name, so nothing can
+    be planted there), fsync, rename over `path`, then fsync the folder so the rename survives a crash."""
+    fd, name = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".tmp")
+    tmp = Path(name)
     try:
-        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, mode)
-        with os.fdopen(fd, "w") as f:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            os.fchmod(f.fileno(), mode)
             f.write(text)
             f.flush()
             os.fsync(f.fileno())
         os.replace(tmp, path)
+        try:
+            dfd = os.open(path.parent, os.O_RDONLY)
+        except OSError:
+            return
+        try:
+            os.fsync(dfd)
+        except OSError:
+            pass
+        finally:
+            os.close(dfd)
     finally:
         if tmp.exists():
             tmp.unlink()
@@ -290,7 +334,10 @@ def add_model(raw: str, name: str, fields: dict) -> str:
         raise EditError(409, f"model {name!r} is already in the file")
     models[name] = entry
     out = io.StringIO()
-    rt.dump(data, out)
+    try:
+        rt.dump(data, out)
+    except Exception as e:                # ruamel cannot re-emit some documents
+        raise EditError(422, f"this file cannot be edited here ({type(e).__name__}); add the model in an editor") from e
     return out.getvalue()
 
 
@@ -306,11 +353,11 @@ def suggest(cfg, repo: str = "", files: list[str] | None = None, via: str = "", 
     if upstream in routers:                          # the router a download went through comes first
         routers.remove(upstream)
         routers.insert(0, upstream)
-    if tag:
+    if tag:                               # only a router download is known to be listed under `org/name:TAG`
         stem = re.sub(r"(?i)-gguf$", "", base)
         out["name"] = f"{stem}-{tag.lower()}"
-        if routers:
-            # llama-server's router names a model it downloaded (or found in its cache) `org/name:TAG`.
+        if routers and via == "router":
+            # llama-server's router lists a model it downloaded as `org/name:TAG` (seen with 1.2.0).
             out.update(upstream=routers[0], upstream_model=f"{repo}:{tag}")
     if out["name"] in cfg.models:
         out["name"] += "-2"
@@ -340,9 +387,10 @@ async def apply(app, raw: str, base: str | None, added: str | None = None, reloa
     lock = app.state.__dict__.setdefault("config_write_lock", asyncio.Lock())
     async with lock:
         out = await asyncio.to_thread(save, app, raw, base)
+        cfg = out.pop("cfg")
         if added:
             out["added"] = added
-            out["preset"] = preset_hint(check(raw), added)
+            out["preset"] = preset_hint(cfg, added)
         if reload and out["changed"]:
             try:
                 out["reload"] = await do_reload(app)
@@ -358,9 +406,9 @@ async def add(app, data: dict) -> dict:
         raise EditError(422, f"not settable here: {', '.join(map(str, extra))}; edit models.yaml for those")
     if isinstance(data.get("large"), str):            # a form's checkbox
         data = {**data, "large": data["large"].lower() in ("on", "true", "1", "yes")}
-    current = await asyncio.to_thread(lambda: _path(app).read_text())
+    current = await asyncio.to_thread(_read, _path(app))
     base = data.get("base")
     if base is not None and digest(current) != base:
         raise EditError(409, "the config file changed since it was read; load it again and redo the change")
-    raw = add_model(current, name, data)
+    raw = await asyncio.to_thread(add_model, current, name, data)
     return await apply(app, raw, digest(current), added=name, reload=data.get("reload", True) is not False)
