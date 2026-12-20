@@ -154,6 +154,8 @@ async def test_hf_download_progress_and_done(setup):
         plan = (await post(c, "/admin/api/downloads", {"repo": REPO, "files": ["config.json"]})).json()["plan"]
         assert plan["cached"] == ["config.json"] and plan["todo"] == 0
         assert job_id == "1"
+        rows = (await c.get("/ui/partials/downloads")).text          # a finished job links to the config editor
+        assert f'href="/ui/config?repo={REPO.replace("/", "%2F")}&amp;via=hf&amp;file=config.json' in rows
 
 
 async def test_cache_only_job_still_points_refs_main(setup):

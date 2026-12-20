@@ -85,6 +85,11 @@ covers every route under those paths; the first four rules below are enforced an
 - **Confined file access:** log reads (#16) only open files listed in `log_dir` (regular files named `*.log` or
   `*.log.N`, no symlinks, opened with `O_NOFOLLOW`); any other name is a 404. Cache deletes (planned with #18)
   will stay inside the scanned cache roots.
+- **Config editor (#21), tested in `tests/test_configedit.py`:** the dashboard can add a model to `models.yaml`, but a request sets only a model's
+  `backend`, `upstream`, `upstream_model`, `large`, `license` and `description`; any other field is refused, and the
+  file is never replaced by text from a request. Upstreams, `launch` commands and runtimes still come only from the
+  file as its owner wrote it. Values that look like a secret are refused when saving and redacted when the file is
+  shown. The write is atomic and the previous file is kept as `models.yaml.bak`.
 
 ### Out of scope
 

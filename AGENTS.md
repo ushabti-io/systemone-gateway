@@ -29,6 +29,7 @@ Linux without any model.
 | `src/systemone_gateway/inventory.py` | On disk page reads: model weights in the HF cache and LM Studio folder, deletes confined to them |
 | `src/systemone_gateway/hub.py` | Hugging Face page: Hub search and model info from the gateway, sanitized model cards, memory fit estimate |
 | `src/systemone_gateway/downloads.py`, `fetch.py` | Download jobs: llama-server router API for GGUFs, else `huggingface_hub` in a separate process; disk space check |
+| `src/systemone_gateway/configedit.py` | Config page: show `models.yaml` (secrets redacted), add a model with comments kept, atomic save with `.bak` |
 | `src/systemone_gateway/recent.py` | Recent `/v1/systemone` requests in a bounded in-memory buffer, per-model latency summary |
 | `src/systemone_gateway/status.py` | Live state for the dashboard: upstream health, loaded models, residency (read only) |
 | `src/systemone_gateway/residency.py` | The one-large-model rule (SPEC 3.3) |

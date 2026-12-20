@@ -275,6 +275,9 @@ Every response from these routes carries `X-Frame-Options: DENY`, a CSP with `fr
 | `POST /admin/api/models/{name}/load`, `/unload` | Warm or free one model (3.3, dashboard actions). 200 with `how`; 404 unknown model; 409 cannot unload (server started by hand, no `unload_path`); 502 the upstream refused; 503 it could not be reached or started |
 | `POST /admin/api/upstreams/{key}/start`, `/stop` | Start an upstream that has a `launch` block (a one-model upstream goes through the large-model rule, 3.3; the answer has `resident`), or stop one the gateway launched (waits for running requests); 409 otherwise |
 | `POST /ui/actions/{models,upstreams}/{target}/{action}` | The same actions for the dashboard's buttons: an HTML result and an `HX-Trigger: status-changed` header that refreshes the Overview |
+| `GET /admin/api/config` | `models.yaml` as written (`raw`) and parsed, `sha` of the file, and `secrets`: where it holds values that look like secrets, which are replaced by a placeholder in `raw` and `parsed` (3.9). 409 when the gateway was not started from a file |
+| `POST /admin/api/config/models` | `{"name", "backend", "upstream", "upstream_model", "large", "license", "description", "base": sha, "reload": true}`: add one model to the file, comments kept, then reload (3.9; `reload: false` saves only). `base` is optional; without it the staleness check is skipped. 200 with the saved path, backup and the reload result; 422 with the validation error, a field that is not one of these, or a secret-looking value; 409 the name exists or the file changed since `base` was read |
+| `POST /ui/actions/config/models` | The Config page's Add model form: the same as `POST /admin/api/config/models`, answered with an HTML result (and the new `base` swapped into the form) and `HX-Trigger: status-changed` |
 | `POST /admin/api/reload` | Load `models.yaml` again and apply it without a restart (3.5). 200 with what changed; 422 with the error when the file does not load or validate (nothing changes); 409 when the gateway was not started from a file |
 | `GET /admin/api/inventory` | Model weights on disk (3.6): per repo the root, format, size, revisions, whether the download looks unfinished, and the configured models that use it; plus configured models whose weights are missing, with the `hf download` command |
 | `POST /admin/api/inventory/delete` | `{"root": "hf" \| "lmstudio", "repo": "org/name", "confirm": true}` deletes one repo the scan found; without `confirm` it only answers what would be deleted. 404 not found by the scan; 403 not a real folder directly under its root |
@@ -436,6 +439,39 @@ starts, since an earlier job may have used the space. A router job keeps its slo
 for 30 s; after that it asks the router to pause the download (partial files kept) and is marked failed, so
 nothing keeps downloading unseen. Jobs are kept in memory: they survive a page reload
 but not a gateway restart. On shutdown the gateway stops running fetch processes with their process group.
+
+### 3.9 Config editor
+
+The Config page shows the file the gateway was started from, as written and as the running config, and adds
+models to it (`src/systemone_gateway/configedit.py`). It does not edit the file freely: that stays with the
+operator's editor and the Reload button (3.5).
+
+- **Adding a model** takes only `backend`, `upstream`, `upstream_model`, `large`, `license` and `description`.
+  Upstreams, `launch` commands and runtimes are not settable from a request, so what the gateway runs still comes
+  only from the file as its owner wrote it (SECURITY.md).
+- **Comments are kept.** The model is added with ruamel.yaml in round-trip mode, which keeps comments, key order
+  and quoting of the rest of the file.
+- **Checks before saving:** the whole new file must pass the same validation as loading it (the pydantic `Config`,
+  then the cross-checks and backend checks), the name must be new, and no value may look like a secret (known token
+  prefixes such as `hf_`, keys such as `HF_TOKEN` or `api_key` with a literal value, `--api-key VALUE` in a
+  command). Secrets belong in an environment variable named by `token_env`. Any failure changes nothing.
+- **Saving** writes a temporary file next to the real one, renames it over the original (a symlinked
+  `models.yaml` stays a link), and keeps the previous file as `models.yaml.bak`. `base`, the `sha` the page read,
+  guards against overwriting a file changed in an editor meanwhile (409). Then the file is reloaded as in 3.5, so
+  the model answers without a restart.
+- **Prefill:** the Downloads page (a finished job) and the On disk page (a repo no model uses) link to the form
+  with the repo filled in. For a GGUF on a `llama-router` upstream it suggests `upstream_model` `org/name:TAG`, the
+  name llama-server 1.2.0's router lists a model under after downloading it, so no preset entry is needed. For a
+  router started from a preset file, the response says to add a section there; `systemone_gateway.presets` writes
+  one only for the decision GGUFs it knows.
+- **Shown values:** values that look like secrets are replaced by a placeholder in both views, and while the file
+  holds one the page says so and adding a model is refused until it is moved to the environment. The raw text is
+  also scanned line by line, comments included, so a commented-out `HF_TOKEN: ...` or `--api-key ...` is redacted
+  too. If the redacted
+  text does not parse back to exactly the redacted values (a secret written with quote escapes or folding), the
+  text is withheld and only the parsed view is shown. A file that does
+  not parse is not shown at all (secrets cannot be found without a parse), and YAML errors give only the line,
+  column and problem, never the quoted source lines.
 
 ## 4. Target models
 

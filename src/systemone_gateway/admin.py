@@ -235,6 +235,29 @@ def install(app: FastAPI, cfg: Config, api_key: str | None) -> None:
         except ReloadError as e:
             return JSONResponse({"detail": e.detail}, e.status)
 
+    @api.get("/config")
+    async def config_read():
+        """models.yaml as written (`raw`) and parsed, with secret-looking values redacted (SPEC 3.9)."""
+        from . import configedit
+        try:
+            return await asyncio.to_thread(configedit.read, app)
+        except configedit.EditError as e:
+            return JSONResponse({"detail": e.detail}, e.status)
+
+    @api.post("/config/models")
+    async def config_add_model(request: Request):
+        """{"name", "backend", "upstream"?, "upstream_model"?, "large"?, "license"?, "description"?, "base"?}: add
+        one model to models.yaml (comments kept), validate, keep the old file as .bak, write it, reload (SPEC 3.9).
+        Only these fields: launch commands, runtimes and upstreams still come only from the file itself."""
+        from . import configedit
+        data = await _json_or_form(request)
+        if not isinstance(data, dict):
+            return JSONResponse({"detail": "send a JSON object"}, 422)
+        try:
+            return await configedit.add(app, data)
+        except configedit.EditError as e:
+            return JSONResponse({"detail": e.detail}, e.status)
+
     @api.post("/check")
     async def check_all():
         """The canned request of `systemone-gateway check`, to every model in turn. 409 while a check runs."""

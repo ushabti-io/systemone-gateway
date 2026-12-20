@@ -25,6 +25,7 @@ dependencies = [
     "jinja2>=3.1",                       # dashboard templates (/ui)
     "huggingface-hub>=0.24",
     "markdown-it-py>=3",
+    "ruamel.yaml>=0.18",                 # config editor: keeps comments when adding a model
 ]
 
 [project.optional-dependencies]

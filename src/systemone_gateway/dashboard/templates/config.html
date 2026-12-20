@@ -1,8 +1,63 @@
 {% extends "base.html" %}
 {% block content %}
-<p>Edit models.yaml in your editor, then reload it here; the gateway keeps running. Upstreams whose settings did not
-change keep their processes. A file that does not validate changes nothing. Viewing and editing the file here is
-tracked in issue #21 (docs/ROADMAP.md).</p>
+<p>The gateway keeps running while its config changes. Edit models.yaml in your editor and reload it here, or add a
+model with the form below, which saves and reloads for you. Upstreams whose settings did not change keep their
+processes. A file that does not validate changes nothing.</p>
 <button hx-post="/ui/actions/reload" hx-target="#action-result">Reload models.yaml</button>
 <div id="action-result" aria-live="polite"></div>
+
+{% if view_error %}<p class="warn">{{ view_error }}</p>{% else %}
+<p class="small">File: <code>{{ view.path }}</code>{% if view.error %} <span class="warn">(not valid YAML at {{ view.error }}; fix it in an editor. The file is not shown
+until it parses, so no secret in it can be shown unredacted.)</span>{% endif %}</p>
+{% if view.secrets %}<p class="warn">The file holds what looks like a secret at {{ view.secrets | join(", ") }}. It is
+redacted below. Move it to an environment variable and name that variable with <code>token_env</code>; until then the
+dashboard will not save the file.</p>{% endif %}
+
+<h2>Add model</h2>
+<p class="small">Saved into <code>models</code> with comments and layout kept; the previous file is kept as
+<code>{{ view.path.rsplit("/", 1)[-1] }}.bak</code>. Upstreams, launch commands and runtimes are edited in the file
+itself.</p>
+<form class="stack" hx-post="/ui/actions/config/models" hx-target="#add-result" hx-disabled-elt="find button">
+  <input type="hidden" name="base" id="config-base" value="{{ view.sha }}">
+  <label>Name <input name="name" required value="{{ suggest.name }}" pattern="[A-Za-z0-9][A-Za-z0-9._:/@+\-]*"></label>
+  <label>Backend <select name="backend">{% for b in backends %}
+    <option{% if b == suggest.backend %} selected{% endif %}>{{ b }}</option>{% endfor %}</select></label>
+  <label>Upstream <select name="upstream"><option value="">(none)</option>{% for k, u in running.upstreams.items() %}
+    <option value="{{ k }}"{% if k == suggest.upstream %} selected{% endif %}>{{ k }}{% if u.kind %} ({{ u.kind }}){% endif %}</option>{% endfor %}</select></label>
+  <label>Upstream model <input name="upstream_model" value="{{ suggest.upstream_model }}"
+         placeholder="the name the upstream knows it by; default: Name"></label>
+  <label>License <input name="license" value="{{ suggest.license }}" placeholder="from the Hugging Face repo"></label>
+  <label>Description <input name="description" value="{{ suggest.description }}"></label>
+  <label><input type="checkbox" name="large"{% if suggest.large %} checked{% endif %}> Large (one large model resident at a time)</label>
+  <button>Add and reload</button>
+</form>
+<div id="add-result" aria-live="polite"></div>
+
+<h2>Models ({{ running.models | length }} running)</h2>
+<table>
+  <thead><tr><th>Name</th><th>Backend</th><th>Upstream</th><th>Upstream model</th><th>Large</th><th>License</th></tr></thead>
+  <tbody>
+  {% for name, m in running.models.items() %}
+    <tr><td>{{ name }}</td><td>{{ m.backend }}</td><td>{{ m.upstream or m.base_url or "" }}</td>
+      <td>{{ m.upstream_model or "" }}</td><td>{{ "yes" if m.large else "" }}</td><td>{{ m.license or "" }}</td></tr>
+  {% endfor %}
+  </tbody>
+</table>
+<h2>Upstreams</h2>
+<table>
+  <thead><tr><th>Key</th><th>Runtime</th><th>Kind</th><th>Base URL</th><th>Launches</th></tr></thead>
+  <tbody>
+  {% for k, u in running.upstreams.items() %}
+    <tr><td>{{ k }}</td><td>{{ u.runtime or "" }}</td><td>{{ u.kind or "" }}</td><td>{{ u.base_url }}</td>
+      <td>{{ "yes" if u.launch else "" }}</td></tr>
+  {% endfor %}
+  </tbody>
+</table>
+<p class="small">These tables show the running config. The file below is what a reload would apply.</p>
+
+<h2>models.yaml</h2>
+{% if view.raw is not none %}<pre class="yaml" id="config-raw">{{ view.raw }}</pre>
+{% elif not view.error %}<p class="warn">Not shown: a secret-looking value in it is written in a YAML form (quoted with
+escapes, or folded) that cannot be redacted reliably.</p>{% endif %}
+{% endif %}
 {% endblock %}

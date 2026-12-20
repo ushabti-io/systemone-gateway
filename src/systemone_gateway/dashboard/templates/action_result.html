@@ -1,2 +1,3 @@
 {# The outcome of one dashboard action, swapped into #action-result. #}
 <p class="result {{ 'ok' if ok else 'warn' }}">{{ verb }} {{ target }}: {{ text }}</p>
+{% if base %}<input type="hidden" name="base" id="config-base" value="{{ base }}" hx-swap-oob="true">{% endif %}
