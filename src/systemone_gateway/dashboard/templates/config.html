@@ -56,6 +56,8 @@ itself.</p>
 <p class="small">These tables show the running config. The file below is what a reload would apply.</p>
 
 <h2>models.yaml</h2>
-{% if view.raw is not none %}<pre class="yaml" id="config-raw">{{ view.raw }}</pre>{% endif %}
+{% if view.raw is not none %}<pre class="yaml" id="config-raw">{{ view.raw }}</pre>
+{% elif not view.error %}<p class="warn">Not shown: a secret-looking value in it is written in a YAML form (quoted with
+escapes, or folded) that cannot be redacted reliably.</p>{% endif %}
 {% endif %}
 {% endblock %}

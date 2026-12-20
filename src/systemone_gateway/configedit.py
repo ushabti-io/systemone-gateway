@@ -145,8 +145,20 @@ def read(app) -> dict:
         return {"path": str(path), "raw": None, "parsed": None, "sha": digest(raw), "error": yaml_error(e),
                 "secrets": [], "redacted": True}
     shown, parsed = redact(raw, data)
+    if not _redaction_holds(shown, parsed):
+        shown = None                      # a secret written with YAML quoting or folding: show no raw text
     return {"path": str(path), "raw": shown, "parsed": parsed, "sha": digest(raw), "error": None,
             "secrets": secrets(data), "redacted": shown != raw}
+
+
+def _redaction_holds(shown: str, parsed) -> bool:
+    """True when the redacted text parses to exactly the redacted data. Redaction replaces decoded values in the
+    source, which misses a secret whose source differs from its value (`'can''t'`, folded or escaped strings);
+    such a secret would still parse out of `shown`, so the text is then withheld (fail closed)."""
+    try:
+        return yaml.safe_load(shown) == parsed
+    except yaml.YAMLError:
+        return False
 
 
 def yaml_error(e: Exception) -> str:

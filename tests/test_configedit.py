@@ -177,3 +177,19 @@ async def test_form_gets_the_new_base_after_each_addition(cfgfile):
             assert "saved to" in r.text, r.text
             base = re.search(r'id="config-base" value="([0-9a-f]+)" hx-swap-oob="true"', r.text).group(1)
         assert base == configedit.digest(cfgfile.read_text())
+
+
+@pytest.mark.parametrize("value", ["'zq''xv-wk'", '"zq\\x78v-wk"', ">-\n          zqxv\n          wkpart"])
+async def test_secret_whose_source_differs_from_its_value_withholds_raw(cfgfile, value):
+    cfgfile.write_text(FILE.replace("    kind: llama-router\n",
+                                    f"    kind: llama-router\n    launch:\n      command: [x]\n      env:\n"
+                                    f"        API_KEY: {value}\n"))
+    app = app_from(cfgfile)
+    async with Client(app) as c:
+        r = await c.get("/admin/api/config")
+        page = await c.get("/ui/config")
+    body = r.json()
+    assert body["raw"] is None and body["parsed"]["upstreams"]["llama"]["launch"]["env"]["API_KEY"] == configedit.REDACTED
+    for word in ("zqxv", "zq\\x78v", "zq''xv", "xv-wk", "wkpart"):     # decoded value and source spellings
+        assert word not in r.text.replace(str(cfgfile), "") and word not in page.text.replace(str(cfgfile), "")
+    assert "cannot be redacted reliably" in page.text
