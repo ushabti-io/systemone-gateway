@@ -1,7 +1,14 @@
 # Changelog
 
-## Unreleased
+## Unreleased: 0.2.0, web dashboard
 
+The gateway now serves a dashboard at `/ui` and an admin API at `/admin/api` (milestone `v0.2.0: dashboard`,
+tracking issue #25). It is on by default for a localhost bind and guarded by a Host allow-list, an Origin check and
+a CSRF token, and the API key when one is set; `--no-dashboard` or `server.dashboard: false` turns it off. See the
+README's Dashboard section and SPEC 3.4 to 3.9. The version number changes when 0.2.0 is tagged.
+
+- Dashboard docs (#24): a README Dashboard section with screenshots, how to turn it off and how it is secured;
+  SPEC 3.4 links the threat model in SECURITY.md, which now covers cache deletes and Hub access.
 - Config editor (#21): the Config page shows `models.yaml` as written and the running models and upstreams, and an
   Add model form saves a new model into the file with its comments kept, keeps the previous file as
   `models.yaml.bak`, and reloads it, so the model answers without a restart. Finished downloads and unused repos
